@@ -7,7 +7,7 @@ from threading import Thread
 
 PKG, EMAIL, PASS, OJO, BTN = "com.buepp", (360,458), (360,637), (631,639), (360,1307)
 FLECHA, OJO_CARD, CHEVRON = (197, 118), (332, 266), (562, 322)
-CREDS = "/home/pccuentas/buepp_creds.json"
+CREDS = "/var/lib/golden-phone-panel/buepp_creds.json"
 ADMIN = os.environ.get("GOLDEN_PHONE_ADMIN", "pccuentas")
 USUARIO = getpass.getuser()
 ES_ADMIN = USUARIO == ADMIN
