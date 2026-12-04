@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Install on Debian 13. Run from the extracted folder as root:
+#   bash install-debian.sh
+if [[ $EUID -ne 0 ]]; then echo 'Ejecutá como root: su - y luego bash install-debian.sh'; exit 1; fi
+if [[ ! -f /etc/debian_version ]]; then echo 'Este instalador está preparado para Debian.'; exit 1; fi
+SRC="$(cd -- "$(dirname -- "$0")" && pwd)"
+ADMIN_USER="${GOLDEN_PHONE_ADMIN:-pccuentas}"
+PANEL_GROUP=golden-phone-panel
+OPS=(operador1 operador2 operador3)
+id "$ADMIN_USER" >/dev/null 2>&1 || { echo "No existe el usuario administrador $ADMIN_USER"; exit 1; }
+
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y python3-tk adb scrcpy
+getent group "$PANEL_GROUP" >/dev/null || groupadd --system "$PANEL_GROUP"
+usermod -aG "$PANEL_GROUP" "$ADMIN_USER"
+for u in "${OPS[@]}"; do
+  if id "$u" >/dev/null 2>&1; then usermod -aG "$PANEL_GROUP" "$u"; fi
+done
+
+install -d -m 0755 /opt/golden-phone-panel
+install -m 0644 "$SRC/golden_phone_panel.py" /opt/golden-phone-panel/golden_phone_panel.py
+install -d -o "$ADMIN_USER" -g "$PANEL_GROUP" -m 0750 /var/lib/golden-phone-panel
+if [[ ! -f /var/lib/golden-phone-panel/phones.sqlite3 ]]; then
+  install -o "$ADMIN_USER" -g "$PANEL_GROUP" -m 0640 /dev/null /var/lib/golden-phone-panel/phones.sqlite3
+fi
+python3 - <<'PY'
+import sqlite3
+p="/var/lib/golden-phone-panel/phones.sqlite3"
+c=sqlite3.connect(p)
+c.execute("""CREATE TABLE IF NOT EXISTS phones (
+ serial TEXT PRIMARY KEY, alias TEXT NOT NULL DEFAULT '', group_name TEXT NOT NULL DEFAULT '',
+ apps TEXT NOT NULL DEFAULT '', operators TEXT NOT NULL DEFAULT '', wifi_addr TEXT, note TEXT NOT NULL DEFAULT '',
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+cols={r[1] for r in c.execute("PRAGMA table_info(phones)")}
+if "wifi_addr" not in cols: c.execute("ALTER TABLE phones ADD COLUMN wifi_addr TEXT")
+c.commit(); c.close()
+PY
+chown "$ADMIN_USER:$PANEL_GROUP" /var/lib/golden-phone-panel/phones.sqlite3
+chmod 0640 /var/lib/golden-phone-panel/phones.sqlite3
+
+# The app runs as the logged-in user so scrcpy appears in that XFCE/RDP session.
+for u in "$ADMIN_USER" "${OPS[@]}"; do
+  if ! id "$u" >/dev/null 2>&1; then echo "Aviso: no existe $u; se omitió su acceso directo."; continue; fi
+  home="$(getent passwd "$u" | cut -d: -f6)"
+  primary_group="$(id -gn "$u")"
+  install -d -o "$u" -g "$primary_group" -m 0755 "$home/.local/share/applications"
+  rm -f "$home/.local/share/applications/golden-phone-panel.desktop"
+  cat > "$home/.local/share/applications/celulares.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Celulares
+Comment=Detectar, asignar y proyectar teléfonos Android
+Exec=/usr/bin/python3 /opt/golden-phone-panel/golden_phone_panel.py
+Icon=phone
+Terminal=false
+Categories=Network;Utility;
+EOF
+  chown "$u:$primary_group" "$home/.local/share/applications/celulares.desktop"
+  chmod 0644 "$home/.local/share/applications/celulares.desktop"
+done
+
+cat <<EOF
+
+Instalación lista.
+Abrí “Celulares” desde Aplicaciones en cada escritorio.
+Administrador configurado: $ADMIN_USER
+ADB se consulta por tcp:localhost:5037; no se abre ningún puerto nuevo.
+En el primer uso, desbloqueá cada teléfono y aceptá su aviso RSA de depuración USB.
+La proyección se abre en la sesión gráfica del usuario que pulsó el botón.
+Cerrá sesión y volvé a entrar en los operadores para actualizar su grupo de lectura.
+EOF
