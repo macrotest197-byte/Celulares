@@ -6,12 +6,14 @@ from tkinter import ttk
 from threading import Thread
 
 PKG, EMAIL, PASS, OJO, BTN = "com.buepp", (360,458), (360,637), (631,639), (360,1307)
-FLECHA = (197, 118)
+FLECHA, OJO_CARD = (197, 118), (332, 266)
 MONTO = re.compile(r"^[-+]?\s?\$?\s?\d[\d.,]*[.,]\d{2}$")
 FECHA = re.compile(r"^\d{2}/\d{2}$")
 TIPOS = {"TRANSFERENCIA","EXTRACCION","EXTRACCIÓN","DEPOSITO","DEPÓSITO","COMPRA",
          "PAGO","DEBITO","DÉBITO","CREDITO","CRÉDITO","SERVICIO","IMPUESTO","RETIRO"}
 NOISE = {"ÚLTIMOS MOVIMIENTOS","ULTIMOS MOVIMIENTOS","VER TODOS","SALDO"}
+ACCIONES = {"Ingresar","Transferir","Servicios","Transporte","Celular","Tarjetas",
+            "Inversiones","Préstamos","Extracción","Ver más","Cuentas","Actividad","Inicio","Promociones"}
 
 def adb(s, *a, t=20):
     return subprocess.run(["adb","-s",s,*a], text=True, capture_output=True, timeout=t)
@@ -87,6 +89,14 @@ def tocar_texto(s, *candidatos):
                 tap(s, ((x1+x2)//2, (y1+y2)//2)); return True
     return False
 
+def es_nombre(t):
+    letras = sum(c.isalpha() for c in t)
+    return letras >= 3 and letras/max(len(t),1) > 0.5
+
+def es_codigo(t):
+    limpio = re.sub(r"[-\s]", "", t)
+    return len(limpio) >= 6 and sum(c.isdigit() for c in limpio)/len(limpio) > 0.6
+
 def en_detalle(s): return "Detalle de cuenta" in txt(volcar(s))
 
 def abrir_detalle(s):
@@ -117,13 +127,30 @@ def atras_app(s):
             tap(s, ((x1+x2)//2, (y1+y2)//2)); return True
     tap(s, FLECHA); return False
 
-def es_codigo(t):
-    limpio = re.sub(r"[-\s]", "", t)
-    return len(limpio) >= 6 and sum(c.isdigit() for c in limpio)/len(limpio) > 0.6
+def parse_home(root):
+    ns = nodos(root)
+    saludo = next(((y,x1) for y,x1,_,_,t in ns if t == "Hola"), None)
+    nombre = ""
+    if saludo:
+        y0, x0 = saludo
+        cand = [(y, t) for y,x1,_,_,t in ns if 0 < y-y0 < 90 and abs(x1-x0) < 220 and es_nombre(t)]
+        if cand: nombre = sorted(cand)[0][1]
+    saldo = next((t for y,x1,_,_,t in ns if 240 < y < 520 and MONTO.match(t) and x1 < 420), None)
+    cuenta = next((t for _,_,_,_,t in ns if "CA $" in t), None)
+    acciones = [(x1,y1,x2,y2,t) for y1,x1,x2,y2,t in ns if t in ACCIONES]
+    return nombre, saldo, cuenta, acciones
 
-def es_nombre(t):
-    letras = sum(c.isalpha() for c in t)
-    return letras >= 3 and letras/max(len(t),1) > 0.5
+def destapar(s):
+    root = volcar(s)
+    if root is None: return
+    for n in root.iter("node"):
+        if n.get("clickable") != "true": continue
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds",""))
+        if not m: continue
+        x1,y1,x2,y2 = map(int, m.groups())
+        if 235 < y1 < 330 and 280 < x1 < 430:
+            tap(s, ((x1+x2)//2, (y1+y2)//2)); return
+    tap(s, OJO_CARD)
 
 def parse(root):
     ns = nodos(root)
@@ -134,9 +161,8 @@ def parse(root):
         if y < 420 or not MONTO.match(t) or x1 < 400: continue
         banda = [(yy,xx,tt) for yy,xx,_,_,tt in ns if abs(yy-y) < 150]
         tipo = next((tt.upper() for _,_,tt in banda if tt.upper() in TIPOS), "MOVIMIENTO")
-        nombres = [tt for yy,xx,tt in banda
-                   if xx < 400 and tt.upper() not in TIPOS and tt.upper() not in NOISE
-                   and not es_codigo(tt) and es_nombre(tt)]
+        nombres = [tt for yy,xx,tt in banda if xx < 400 and tt.upper() not in TIPOS
+                   and tt.upper() not in NOISE and not es_codigo(tt) and es_nombre(tt)]
         fecha = next((tt for _,_,tt in banda if FECHA.match(tt)), "")
         k = (t, fecha, " ".join(nombres))
         if k in vistos: continue
@@ -173,8 +199,9 @@ def refrescar(s):
 
 class App(tk.Tk):
     def __init__(self):
-        super().__init__(); self.title("Buepp ciego"); self.geometry("660x760")
-        self.ocupado = False; self.vigilando = False; self.vistos = set(); self.crudo = tk.BooleanVar(master=self, value=False)
+        super().__init__(); self.title("Buepp ciego"); self.geometry("680x780")
+        self.ocupado = False; self.vigilando = False; self.vistos = set()
+        self.crudo = tk.BooleanVar(master=self, value=False)
         f = ttk.Frame(self, padding=10); f.pack(fill="x")
         ttk.Label(f, text="Serial").grid(row=0, column=0, sticky="w")
         self.s = ttk.Entry(f, width=22); self.s.grid(row=0, column=1, sticky="w")
@@ -184,23 +211,26 @@ class App(tk.Tk):
         self.p = ttk.Entry(f, width=40, show="*"); self.p.grid(row=2, column=1, sticky="w")
         b = ttk.Frame(self, padding=10); b.pack(fill="x")
         ttk.Button(b, text="Ingresar", command=self.ing).pack(side="left")
+        ttk.Button(b, text="Inicio", command=self.inicio).pack(side="left", padx=4)
         ttk.Button(b, text="Ver movimientos", command=self.ver_mov).pack(side="left", padx=4)
         ttk.Button(b, text="Actualizar", command=self.act).pack(side="left", padx=4)
         self.vig = ttk.Button(b, text="Vigilar", command=self.vigilar); self.vig.pack(side="left", padx=4)
         ttk.Button(b, text="Guardar", command=self.guardar).pack(side="left", padx=4)
         ttk.Checkbutton(b, text="Crudo", variable=self.crudo).pack(side="left", padx=6)
 
-        self.out = tk.Text(self, wrap="word", height=30, bg="#ffffff", fg="#111827",
+        self.acciones = ttk.Frame(self, padding=(10, 0)); self.acciones.pack(fill="x")
+        self.out = tk.Text(self, wrap="word", height=28, bg="#ffffff", fg="#111827",
                            relief="flat", padx=14, pady=10)
         self.out.pack(fill="both", expand=True, padx=10, pady=10)
-        self.out.tag_configure("linea", font=("Sans", 10), tabs=("600", "right"))
+        self.out.tag_configure("linea", font=("Sans", 10), tabs=("620", "right"))
+        self.out.tag_configure("nombre", font=("Sans", 17, "bold"))
         self.out.tag_configure("cuenta", font=("Sans", 10, "bold"), foreground="#4c1d95")
-        self.out.tag_configure("saldo", font=("Sans", 20, "bold"))
+        self.out.tag_configure("saldo", font=("Sans", 22, "bold"))
         self.out.tag_configure("sec", font=("Sans", 8, "bold"), foreground="#6b7280")
         self.out.tag_configure("tipo", font=("Sans", 8, "bold"), foreground="#374151")
         self.out.tag_configure("verde", foreground="#15803d", font=("Sans", 11, "bold"))
         self.out.tag_configure("rojo", foreground="#b91c1c", font=("Sans", 11, "bold"))
-        self.out.tag_configure("fecha", foreground="#6b7280", font=("Sans", 8), tabs=("600", "right"))
+        self.out.tag_configure("fecha", foreground="#6b7280", font=("Sans", 8), tabs=("620", "right"))
         self.out.tag_configure("crudo", font=("Mono", 9))
 
     def log(self, t): self.after(0, self._log, t)
@@ -217,13 +247,19 @@ class App(tk.Tk):
             finally: self.ocupado = False
         Thread(target=trabajo, daemon=True).start()
 
-    def mostrar(self, saldo, cuenta, filas, marcar=False):
-        if self.crudo.get():
-            root = volcar(self.s.get())
-            for y,_,_,_,t in nodos(root) if root is not None else []:
-                self.after(0, self._raw, t)
-            return
-        self.after(0, self._pintar, saldo, cuenta, filas, marcar)
+    def chips(self, acciones, s):
+        for w in self.acciones.winfo_children(): w.destroy()
+        for x1,y1,x2,y2,t in acciones[:14]:
+            c = ((x1+x2)//2, (y1+y2)//2)
+            ttk.Button(self.acciones, text=t, width=len(t)+2,
+                       command=lambda c=c: tap(s, c)).pack(side="left", padx=2, pady=2)
+
+    def _pintar_home(self, nombre, saldo, cuenta):
+        self.out.delete("1.0","end")
+        self.out.insert("end", "Hola\n", "sec")
+        self.out.insert("end", (nombre or "(sin nombre)") + "\n\n", "nombre")
+        if saldo:  self.out.insert("end", saldo + "\n", "saldo")
+        if cuenta: self.out.insert("end", cuenta + "\n", "cuenta")
 
     def _pintar(self, saldo, cuenta, filas, marcar):
         self.out.delete("1.0","end")
@@ -240,12 +276,42 @@ class App(tk.Tk):
             self.out.insert("end", "\t" + f["fecha"] + "\n\n", "fecha")
         self.out.see("end")
 
+    def mostrar(self, saldo, cuenta, filas, marcar=False):
+        if self.crudo.get():
+            root = volcar(self.s.get())
+            for y,_,_,_,t in (nodos(root) if root is not None else []):
+                self.after(0, self._raw, t)
+            return
+        self.after(0, self._pintar, saldo, cuenta, filas, marcar)
+
     def _raw(self, t):
         self.out.insert("end", t + "\n", "crudo"); self.out.see("end")
 
     def ing(self):
         s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
         self.correr(lambda: self.log(login(s,u,p)))
+
+    def inicio(self):
+        s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
+        def tarea():
+            root = volcar(s)
+            if root is None: return self.log("sin volcado")
+            if "Iniciar sesión" in txt(root):
+                r = login(s,u,p)
+                if r != "login OK": return self.log(r)
+            root = volcar(s)
+            if root is None or "Hola" not in txt(root):
+                tocar_texto(s, "Inicio"); time.sleep(2.2)
+                root = volcar(s)
+            if root is None or "Hola" not in txt(root): return self.log("no estoy en el inicio")
+            nombre, saldo, cuenta, acciones = parse_home(root)
+            if not saldo and "•" in txt(root):
+                destapar(s); time.sleep(1.5)
+                root = volcar(s)
+                if root is not None: nombre, saldo, cuenta, acciones = parse_home(root)
+            self.after(0, self._pintar_home, nombre, saldo, cuenta)
+            self.after(0, self.chips, acciones, s)
+        self.correr(tarea)
 
     def ver_mov(self):
         s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar(); self.vistos = set()
