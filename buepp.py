@@ -10,10 +10,9 @@ FLECHA, OJO_CARD = (197, 118), (332, 266)
 CREDS = "/home/pccuentas/buepp_creds.json"
 MONTO = re.compile(r"^[-+]?\s?\$?\s?\d[\d.,]*[.,]\d{2}$")
 FECHA = re.compile(r"^\d{2}/\d{2}$")
-TIPOS = {"TRANSFERENCIA","EXTRACCION","EXTRACCIÓN","DEPOSITO","DEPÓSITO","COMPRA",
-         "PAGO","DEBITO","DÉBITO","CREDITO","CRÉDITO","SERVICIO","IMPUESTO","RETIRO"}
+TIPOS = r"(TRANSFERENCIA|EXTRACCI[OÓ]N|DEP[OÓ]SITO|COMPRA|PAGO|D[EÉ]BITO|CR[EÉ]DITO|RETIRO)"
 NOISE = {"ÚLTIMOS MOVIMIENTOS","ULTIMOS MOVIMIENTOS","VER TODOS","SALDO"}
-ACCIONES = {"Ingresar","Transferir","Extracción","Inversiones","Cuentas","Actividad","Ver más"}
+ACCIONES = {"Transferir","Actividad"}
 
 def adb(s, *a, t=20):
     return subprocess.run(["adb","-s",s,*a], text=True, capture_output=True, timeout=t)
@@ -88,6 +87,11 @@ def tocar_texto(s, *candidatos):
                 x1,y1,x2,y2 = map(int, m.groups())
                 tap(s, ((x1+x2)//2, (y1+y2)//2)); return True
     return False
+
+def limpiar_nombre(t):
+    t = re.sub(r"\d{5,}[\d-]*\S*", " ", t)
+    t = re.sub(TIPOS, " ", t, flags=re.I)
+    return re.sub(r"\s+", " ", t).strip()
 
 def es_nombre(t):
     letras = sum(c.isalpha() for c in t)
@@ -167,25 +171,29 @@ def parse(root):
     for y,x1,x2,y2,t in ns:
         if y < 420 or not MONTO.match(t) or x1 < 400: continue
         banda = [(yy,xx,tt) for yy,xx,_,_,tt in ns if abs(yy-y) < 150]
-        tipo = next((tt.upper() for _,_,tt in banda if tt.upper() in TIPOS), "MOVIMIENTO")
-        nombres = [tt for yy,xx,tt in banda if xx < 400 and tt.upper() not in TIPOS
-                   and tt.upper() not in NOISE and not es_codigo(tt) and es_nombre(tt)]
+        nombres = [tt for yy,xx,tt in banda if xx < 400 and tt.upper() not in NOISE
+                   and not es_codigo(tt) and es_nombre(tt)]
+        nombre = limpiar_nombre(" ".join(nombres))
         fecha = next((tt for _,_,tt in banda if FECHA.match(tt)), "")
-        k = (t, fecha, " ".join(nombres))
+        k = (t, fecha, nombre)
         if k in vistos: continue
         vistos.add(k)
-        filas.append({"tipo": tipo, "nombre": " ".join(nombres), "monto": t.strip(), "fecha": fecha})
+        filas.append({"tipo": "Movimiento", "nombre": nombre, "monto": t.strip(), "fecha": fecha})
     return saldo, cuenta, filas
 
 def entrar(s):
     root = volcar(s)
     if root is None: return "sin volcado", None, None, []
-    if "Iniciar sesión" in txt(root): return "está en el login", None, None, []
-    if "CA $" not in txt(root) and "CA$" not in txt(root):
-        tocar_texto(s, "Inicio"); time.sleep(2)
-    if not abrir_detalle(s): return "no pude abrir el detalle", None, None, []
-    if not tocar_texto(s, "Ver todos"): return "no encontré 'Ver todos'", None, None, []
-    time.sleep(2.2)
+    t = txt(root)
+    if "Iniciar sesión" in t: return "está en el login", None, None, []
+    if "Detalle de cuenta" in t:
+        if "CBU" not in t:
+            atras_app(s); time.sleep(1.8); root = volcar(s); t = txt(root)
+    elif "CA $" not in t and "CA$" not in t:
+        tocar_texto(s, "Inicio"); time.sleep(2); root = volcar(s); t = txt(root)
+        if not abrir_detalle(s): return "no pude abrir el detalle", None, None, []
+    if "Ver todos" not in t: return "no encontré 'Ver todos'", None, None, []
+    tocar_texto(s, "Ver todos"); time.sleep(2.2)
     root = volcar(s)
     if root is None: return "sin volcado", None, None, []
     saldo, cuenta, filas = parse(root)
@@ -198,14 +206,17 @@ class App(tk.Tk):
         self.crudo = tk.BooleanVar(master=self, value=False)
         self.operador = tk.BooleanVar(master=self, value=False)
         f = ttk.Frame(self, padding=10); f.pack(fill="x")
-        ttk.Label(f, text="Serial").grid(row=0, column=0, sticky="w")
-        self.s = ttk.Entry(f, width=22); self.s.grid(row=0, column=1, sticky="w")
-        self.s.bind("<FocusOut>", lambda e: self.cargar())
-        ttk.Label(f, text="Usuario").grid(row=1, column=0, sticky="w")
-        self.u = ttk.Entry(f, width=40); self.u.grid(row=1, column=1, sticky="w")
-        ttk.Label(f, text="Clave").grid(row=2, column=0, sticky="w")
-        self.p = ttk.Entry(f, width=40, show="*"); self.p.grid(row=2, column=1, sticky="w")
-        b = ttk.Frame(f); b.grid(row=3, column=1, sticky="w", pady=6)
+        ttk.Label(f, text="Guardado").grid(row=0, column=0, sticky="w")
+        self.sel = ttk.Combobox(f, state="readonly", width=30)
+        self.sel.grid(row=0, column=1, sticky="w")
+        self.sel.bind("<<ComboboxSelected>>", self.elegir)
+        ttk.Label(f, text="Serial").grid(row=1, column=0, sticky="w")
+        self.s = ttk.Entry(f, width=22); self.s.grid(row=1, column=1, sticky="w")
+        ttk.Label(f, text="Usuario").grid(row=2, column=0, sticky="w")
+        self.u = ttk.Entry(f, width=40); self.u.grid(row=2, column=1, sticky="w")
+        ttk.Label(f, text="Clave").grid(row=3, column=0, sticky="w")
+        self.p = ttk.Entry(f, width=40, show="*"); self.p.grid(row=3, column=1, sticky="w")
+        b = ttk.Frame(f); b.grid(row=4, column=1, sticky="w", pady=6)
         ttk.Button(b, text="Guardar datos", command=self.guardar_creds).pack(side="left")
         ttk.Checkbutton(b, text="Modo operador", variable=self.operador,
                         command=self.rechips).pack(side="left", padx=8)
@@ -214,6 +225,7 @@ class App(tk.Tk):
         b2 = ttk.Frame(self, padding=10); b2.pack(fill="x")
         ttk.Button(b2, text="Abrir cuenta", command=self.abrir).pack(side="left")
         ttk.Button(b2, text="Ver movimientos", command=self.ver_mov).pack(side="left", padx=4)
+        ttk.Button(b2, text="Volver", command=self.volver).pack(side="left", padx=4)
 
         self.acciones = ttk.Frame(self, padding=(10, 0)); self.acciones.pack(fill="x")
         self.out = tk.Text(self, wrap="word", height=26, bg="#ffffff", fg="#111827",
@@ -230,7 +242,7 @@ class App(tk.Tk):
         self.out.tag_configure("fecha", foreground="#6b7280", font=("Sans", 8), tabs=("620", "right"))
         self.out.tag_configure("crudo", font=("Mono", 9))
         self._acciones = []
-        self.cargar()
+        self.recargar_sel()
 
     def log(self, t): self.after(0, self._log, t)
     def _log(self, t):
@@ -246,23 +258,27 @@ class App(tk.Tk):
             finally: self.ocupado = False
         Thread(target=trabajo, daemon=True).start()
 
-    def cargar(self):
-        try:
-            d = json.load(open(CREDS))
-            c = d.get(self.s.get().strip())
-            if c:
-                self.u.delete(0,"end"); self.u.insert(0, c.get("user",""))
-                self.p.delete(0,"end"); self.p.insert(0, c.get("pass",""))
-        except Exception: pass
+    def leer_creds(self):
+        try: return json.load(open(CREDS))
+        except Exception: return {}
+
+    def recargar_sel(self):
+        self.sel["values"] = sorted(self.leer_creds().keys())
+
+    def elegir(self, _e=None):
+        c = self.leer_creds().get(self.sel.get())
+        if not c: return
+        self.s.delete(0,"end"); self.s.insert(0, self.sel.get())
+        self.u.delete(0,"end"); self.u.insert(0, c.get("user",""))
+        self.p.delete(0,"end"); self.p.insert(0, c.get("pass",""))
 
     def guardar_creds(self):
         serial = self.s.get().strip()
         if not serial: return self.log("falta el serial")
-        try: d = json.load(open(CREDS))
-        except Exception: d = {}
+        d = self.leer_creds()
         d[serial] = {"user": self.u.get(), "pass": self.p.get()}
         json.dump(d, open(CREDS,"w"), indent=1); os.chmod(CREDS, 0o600)
-        self.log("datos guardados para " + serial)
+        self.recargar_sel(); self.log("datos guardados para " + serial)
 
     def rechips(self): self.chips(self._acciones, self.s.get())
 
@@ -290,7 +306,7 @@ class App(tk.Tk):
             clave = "%s|%s|%s" % (f["monto"], f["fecha"], f["nombre"])
             nuevo = marcar and clave not in self.vistos
             self.vistos.add(clave)
-            self.out.insert("end", ("● " if nuevo else "") + f["tipo"] + "\n", "tipo")
+            self.out.insert("end", ("● " if nuevo else "") + "Movimiento\n", "tipo")
             self.out.insert("end", f["nombre"] + "\t", "linea")
             self.out.insert("end", f["monto"] + "\n", "verde" if f["monto"].startswith("+") else "rojo")
             self.out.insert("end", "\t" + f["fecha"] + "\n\n", "fecha")
@@ -319,11 +335,15 @@ class App(tk.Tk):
         self.correr(tarea)
 
     def ver_mov(self):
-        s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar(); self.vistos = set()
+        s = self.s.get(); self.limpiar()
         def tarea():
             r, saldo, cuenta, filas = entrar(s)
             self.log(r)
             if r == "ok": self.after(0, self._pintar, saldo, cuenta, filas, True)
         self.correr(tarea)
+
+    def volver(self):
+        s = self.s.get()
+        self.correr(lambda: atras_app(s))
 
 if __name__ == "__main__": App().mainloop()
