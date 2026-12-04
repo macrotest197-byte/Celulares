@@ -188,16 +188,27 @@ def entrar(s):
     if "Iniciar sesión" in t: return "está en el login", None, None, []
     if "Detalle de cuenta" in t:
         if "CBU" not in t:
-            atras_app(s); time.sleep(1.8); root = volcar(s); t = txt(root)
-    elif "CA $" not in t and "CA$" not in t:
-        tocar_texto(s, "Inicio"); time.sleep(2); root = volcar(s); t = txt(root)
+            atras_app(s); time.sleep(1.8)
+            root = volcar(s)
+            if root is None: return "sin volcado", None, None, []
+            t = txt(root)
+        if "Ver todos" not in t:
+            if not abrir_detalle(s): return "no pude volver al detalle", None, None, []
+            root = volcar(s); t = txt(root)
+    elif "CA $" in t or "CA$" in t:
         if not abrir_detalle(s): return "no pude abrir el detalle", None, None, []
+        root = volcar(s); t = txt(root)
+    else:
+        tocar_texto(s, "Inicio"); time.sleep(2.2)
+        if not abrir_detalle(s): return "no pude abrir el detalle", None, None, []
+        root = volcar(s); t = txt(root)
     if "Ver todos" not in t: return "no encontré 'Ver todos'", None, None, []
     tocar_texto(s, "Ver todos"); time.sleep(2.2)
     root = volcar(s)
     if root is None: return "sin volcado", None, None, []
     saldo, cuenta, filas = parse(root)
     return "ok", saldo, cuenta, filas
+    
 
 class App(tk.Tk):
     def __init__(self):
