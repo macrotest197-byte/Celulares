@@ -2,7 +2,8 @@
 import re, shlex, subprocess, time
 import xml.etree.ElementTree as ET
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk
+from threading import Thread
 
 PKG, EMAIL, PASS, OJO, BTN = "com.buepp", (360,458), (360,637), (631,639), (360,1307)
 
@@ -14,7 +15,10 @@ def escribir(s, txt): adb(s,"shell","input","text",shlex.quote(txt.replace(" ","
 
 def volcar(s):
     for _ in range(6):
-        p = adb(s,"shell","uiautomator","dump","--compressed","/sdcard/ui.xml")
+        try:
+            p = adb(s,"shell","uiautomator","dump","--compressed","/sdcard/ui.xml")
+        except subprocess.TimeoutExpired:
+            time.sleep(1); continue
         if "dumped" in (p.stdout+p.stderr).lower():
             adb(s,"pull","/sdcard/ui.xml","/tmp/ui.xml")
             try: return ET.parse("/tmp/ui.xml").getroot()
@@ -35,23 +39,26 @@ def boton_activo(root):
     return False
 
 def login(s, usuario, clave):
+    estado = (adb(s, "get-state", t=8).stdout or "").strip()
+    if estado != "device":
+        return "ADB no ve el equipo (%s). Desbloquealo y aceptá el aviso RSA." % (estado or "sin respuesta")
     root = volcar(s)
     if root is None: return "sin volcado"
     if root.get("package") != PKG:
         adb(s,"shell","monkey","-p",PKG,"-c","android.intent.category.LAUNCHER","1")
         time.sleep(5); root = volcar(s)
-    if root is None or not boton_activo(root) and "Iniciar sesión" not in ET.tostring(root, encoding="unicode"):
-        return "no detecto la pantalla de login"
+    if root is None: return "sin volcado tras abrir"
     tap(s, EMAIL); time.sleep(0.5); escribir(s, usuario); time.sleep(0.7)
     tap(s, PASS);  time.sleep(0.5); escribir(s, clave);  time.sleep(0.7)
     ocultar_teclado(s)
     root = volcar(s)
     if root is not None and not boton_activo(root):
-        return "el botón sigue deshabilitado: revisá que los campos se hayan llenado"
+        return "el boton sigue deshabilitado: los campos no se llenaron"
     tap(s, BTN); time.sleep(6)
     root = volcar(s)
     if root is None: return "sin volcado final"
-    if "Iniciar sesión" in ET.tostring(root, encoding="unicode"): return "seguimos en el login (¿clave incorrecta?)"
+    if "Iniciar sesión" in ET.tostring(root, encoding="unicode"):
+        return "seguimos en el login (clave incorrecta?)"
     return "login OK"
 
 def leer(s):
@@ -67,6 +74,7 @@ def leer(s):
 class App(tk.Tk):
     def __init__(self):
         super().__init__(); self.title("Buepp ciego"); self.geometry("520x640")
+        self.ocupado = False
         f = ttk.Frame(self, padding=10); f.pack(fill="x")
         ttk.Label(f, text="Serial").grid(row=0, column=0, sticky="w")
         self.s = ttk.Entry(f, width=22); self.s.grid(row=0, column=1, sticky="w")
@@ -78,26 +86,54 @@ class App(tk.Tk):
         ttk.Button(b, text="Ingresar", command=self.ing).pack(side="left")
         ttk.Button(b, text="Ver clave", command=self.ver).pack(side="left", padx=6)
         ttk.Button(b, text="Leer pantalla", command=self.lei).pack(side="left", padx=6)
-        ttk.Button(b, text="Scroll", command=lambda: adb(self.s.get(),"shell","input","swipe","360","1250","360","450","300")).pack(side="left")
+        ttk.Button(b, text="Scroll", command=self.scroll).pack(side="left")
         self.out = tk.Text(self, wrap="word", height=22)
         self.out.pack(fill="both", expand=True, padx=10, pady=10)
         self.out.tag_configure("monto", foreground="#0a7")
 
-    def log(self, t): self.out.insert("end", t + "\n"); self.out.see("end")
+    def log(self, t): self.after(0, self._log, t)
+    def _log(self, t):
+        self.out.insert("end", t + "\n"); self.out.see("end")
+    def limpiar(self): self.out.delete("1.0","end")
+
+    def correr(self, fn):
+        if self.ocupado:
+            self.log("(ocupado, espera)"); return
+        self.ocupado = True
+        def trabajo():
+            try: fn()
+            except Exception as e: self.log("ERROR: %s" % e)
+            finally: self.ocupado = False
+        Thread(target=trabajo, daemon=True).start()
 
     def ing(self):
-        self.out.delete("1.0","end")
-        self.log(login(self.s.get(), self.u.get(), self.p.get()))
-        self.lei()
+        s, u, p = self.s.get(), self.u.get(), self.p.get()
+        self.limpiar()
+        def tarea():
+            self.log(login(s, u, p))
+            for x in leer(s): self.log(x)
+        self.correr(tarea)
 
     def ver(self):
-        tap(self.s.get(), OJO); time.sleep(0.8)
-        for t in leer(self.s.get()): self.log(t)
+        s = self.s.get()
+        def tarea():
+            tap(s, OJO); time.sleep(0.8)
+            for x in leer(s): self.log(x)
+        self.correr(tarea)
 
     def lei(self):
-        self.out.delete("1.0","end")
-        for t in leer(self.s.get()):
-            etq = "monto" if re.search(r"\d[\d.,]{2,}", t) else ""
-            self.out.insert("end", t + "\n", etq)
+        s = self.s.get()
+        def tarea():
+            self.limpiar()
+            for x in leer(s): self.after(0, self._fila, x)
+        self.correr(tarea)
+
+    def _fila(self, x):
+        etq = "monto" if re.search(r"\d[\d.,]{2,}", x) else ""
+        self.out.insert("end", x + "\n", etq); self.out.see("end")
+
+    def scroll(self):
+        s = self.s.get()
+        self.correr(lambda: adb(s,"shell","input","swipe","360","1250","360","450","300"))
 
 if __name__ == "__main__": App().mainloop()
