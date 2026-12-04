@@ -174,7 +174,7 @@ def refrescar(s):
 class App(tk.Tk):
     def __init__(self):
         super().__init__(); self.title("Buepp ciego"); self.geometry("660x760")
-        self.ocupado = False; self.vigilando = False; self.vistos = set(); self.crudo = tk.BooleanVar(False)
+        self.ocupado = False; self.vigilando = False; self.vistos = set(); self.crudo = tk.BooleanVar(master=self, value=False)
         f = ttk.Frame(self, padding=10); f.pack(fill="x")
         ttk.Label(f, text="Serial").grid(row=0, column=0, sticky="w")
         self.s = ttk.Entry(f, width=22); self.s.grid(row=0, column=1, sticky="w")
