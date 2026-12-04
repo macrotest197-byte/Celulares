@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-import datetime, re, shlex, subprocess, time
+import datetime, os, re, shlex, subprocess, time
 import xml.etree.ElementTree as ET
 import tkinter as tk
 from tkinter import ttk
 from threading import Thread
 
 PKG, EMAIL, PASS, OJO, BTN = "com.buepp", (360,458), (360,637), (631,639), (360,1307)
-AMT = re.compile(r"[-+]?\s?\$?\s?\d{1,3}(?:\.\d{3})*,\d{2}")
+AMT = re.compile(r"^[-+]?\s?\$?\s?\d{1,3}(?:[.,]\d{3})*[.,]\d{2}$")
+BAL = re.compile(r"^\$\s?\d{1,3}(?:\.\d{3})*,\d{2}$")
+FECHA = re.compile(r"^\d{2}/\d{2}$")
 RUIDO = {"Hola", "Notificaciones", "Inicio", "Promociones", "Cuentas", "Ver más", "Todas las"}
 
 def adb(s, *a, t=20):
@@ -14,6 +16,7 @@ def adb(s, *a, t=20):
 
 def tap(s, xy): adb(s,"shell","input","tap",str(xy[0]),str(xy[1]))
 def escribir(s, txt): adb(s,"shell","input","text",shlex.quote(txt.replace(" ","%s")))
+def atras(s): adb(s,"shell","input","keyevent","4")
 
 def volcar(s):
     for _ in range(4):
@@ -31,7 +34,7 @@ def volcar(s):
 def ocultar_teclado(s):
     p = adb(s,"shell","dumpsys","input_method")
     if "mInputShown=true" in p.stdout:
-        adb(s,"shell","input","keyevent","4"); time.sleep(0.9)
+        atras(s); time.sleep(0.9)
 
 def boton_activo(root):
     for padre in root.iter():
@@ -63,17 +66,15 @@ def login(s, usuario, clave):
         return "seguimos en el login (clave incorrecta?)"
     return "login OK"
 
-def textos(root):
-    filas = []
+def nodos(root):
+    out = []
     for n in root.iter("node"):
-        t = (n.get("text") or n.get("content-desc") or "").strip()
-        m = re.match(r"\[(\d+),(\d+)\]", n.get("bounds",""))
-        if t and m: filas.append((int(m.group(2)), t))
-    return [t for _, t in sorted(filas)]
-
-def leer(s):
-    root = volcar(s)
-    return ["(sin volcado)"] if root is None else textos(root)
+        t = (n.get("text") or "").strip()
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds",""))
+        if t and m:
+            x1,y1,x2,y2 = map(int, m.groups())
+            out.append((y1, x1, x2, y2, t))
+    return sorted(out)
 
 def tocar_texto(s, *candidatos):
     root = volcar(s)
@@ -87,40 +88,57 @@ def tocar_texto(s, *candidatos):
                 tap(s, ((x1+x2)//2, (y1+y2)//2)); return True
     return False
 
-def asegurar_home(s, u, p):
+def tocar_tarjeta(s, root):
+    obj = next(((x1,y1,x2,y2) for y1,x1,x2,y2,t in nodos(root) if BAL.match(t)), None)
+    if not obj: return False
+    cx, cy = (obj[0]+obj[2])//2, (obj[1]+obj[3])//2
+    for n in root.iter("node"):
+        if n.get("clickable") != "true": continue
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds",""))
+        if not m: continue
+        x1,y1,x2,y2 = map(int, m.groups())
+        if x1 <= cx <= x2 and y1 <= cy <= y2:
+            tap(s, (x2-45, (y1+y2)//2)); return True
+    return False
+
+def parse(root):
+    ns = nodos(root)
+    saldo = next((t for _,_,_,_,t in ns if BAL.match(t)), None)
+    filas = []
+    for y,x1,x2,y2,t in ns:
+        if y < 380 or not AMT.match(t): continue
+        desc = " ".join(tt for yy,_,_,_,tt in ns if abs(yy-y) < 150 and _ < 420)
+        fecha = next((tt for yy,_,_,_,tt in ns if abs(yy-y) < 150 and FECHA.match(tt)), "")
+        filas.append((t, desc[:80], fecha))
+    return saldo, filas
+
+def entrar(s):
+    root = volcar(s)
+    if root is None: return "sin volcado", None, []
+    if not tocar_tarjeta(s, root): return "no encontré la tarjeta de saldo", None, []
+    time.sleep(2.2)
+    if not tocar_texto(s, "Ver todos"): return "no encontré 'Ver todos'", None, []
+    time.sleep(2.2)
+    root = volcar(s)
+    if root is None: return "sin volcado", None, []
+    saldo, filas = parse(root)
+    return "ok", saldo, filas
+
+def refrescar(s):
+    atras(s); time.sleep(1.6)
     root = volcar(s)
     if root is None: return "sin volcado"
-    if "Iniciar sesión" in ET.tostring(root, encoding="unicode"):
-        r = login(s, u, p)
-        if r != "login OK": return r
+    if "Ver todos" not in ET.tostring(root, encoding="unicode"):
+        return "no volví a la pantalla de detalle"
+    tocar_texto(s, "Ver todos"); time.sleep(2.0)
+    root = volcar(s)
+    if root is None: return "sin volcado"
     return "ok"
-
-def saldo(s, u, p):
-    r = asegurar_home(s, u, p)
-    if r != "ok": return [r]
-    out = []
-    for t in leer(s):
-        if AMT.search(t) or "N°" in t or "CA $" in t: out.append(t)
-    return out or ["(no encontré importes en pantalla)"]
-
-def movimientos(s, u, p, paginas=4):
-    r = asegurar_home(s, u, p)
-    if r != "ok": return [r]
-    if not tocar_texto(s, "Actividad", "Cuentas", "CA $"):
-        return ["no encontré cómo entrar a movimientos"]
-    time.sleep(2.5)
-    vistos, salida = set(), []
-    for _ in range(paginas):
-        for t in leer(s):
-            if t in vistos or t in RUIDO: continue
-            vistos.add(t); salida.append(t)
-        adb(s,"shell","input","swipe","360","1250","360","450","350"); time.sleep(1.2)
-    return salida or ["(lista vacía)"]
 
 class App(tk.Tk):
     def __init__(self):
-        super().__init__(); self.title("Buepp ciego"); self.geometry("560x680")
-        self.ocupado = False
+        super().__init__(); self.title("Buepp ciego"); self.geometry("620x720")
+        self.ocupado = False; self.vigilando = False; self.vistos = set()
         f = ttk.Frame(self, padding=10); f.pack(fill="x")
         ttk.Label(f, text="Serial").grid(row=0, column=0, sticky="w")
         self.s = ttk.Entry(f, width=22); self.s.grid(row=0, column=1, sticky="w")
@@ -130,14 +148,15 @@ class App(tk.Tk):
         self.p = ttk.Entry(f, width=40, show="*"); self.p.grid(row=2, column=1, sticky="w")
         b = ttk.Frame(self, padding=10); b.pack(fill="x")
         ttk.Button(b, text="Ingresar", command=self.ing).pack(side="left")
-        ttk.Button(b, text="Saldo", command=self.sal).pack(side="left", padx=4)
-        ttk.Button(b, text="Movimientos", command=self.mov).pack(side="left", padx=4)
+        ttk.Button(b, text="Ver movimientos", command=self.ver_mov).pack(side="left", padx=4)
+        ttk.Button(b, text="Actualizar", command=self.act).pack(side="left", padx=4)
+        self.vig = ttk.Button(b, text="Vigilar", command=self.vigilar); self.vig.pack(side="left", padx=4)
         ttk.Button(b, text="Volver", command=self.vol).pack(side="left", padx=4)
-        ttk.Button(b, text="Ver clave", command=self.ver).pack(side="left", padx=4)
         ttk.Button(b, text="Guardar", command=self.guardar).pack(side="left", padx=4)
-        self.out = tk.Text(self, wrap="word", height=24)
+        self.out = tk.Text(self, wrap="word", height=26)
         self.out.pack(fill="both", expand=True, padx=10, pady=10)
         self.out.tag_configure("monto", foreground="#0a7")
+        self.out.tag_configure("nuevo", foreground="#e11", font=("Sans", 9, "bold"))
 
     def log(self, t): self.after(0, self._log, t)
     def _log(self, t):
@@ -154,42 +173,72 @@ class App(tk.Tk):
             finally: self.ocupado = False
         Thread(target=trabajo, daemon=True).start()
 
+    def volcar_filas(self, saldo, filas, marcar=False):
+        if saldo: self.after(0, self._fila, "SALDO: " + saldo, "monto")
+        for monto, desc, fecha in filas:
+            clave = "%s|%s|%s" % (monto, desc, fecha)
+            nuevo = marcar and clave not in self.vistos
+            self.vistos.add(clave)
+            self.after(0, self._fila, "%s  |  %s  |  %s%s" % (monto, desc, fecha, "  << NUEVO" if nuevo else ""),
+                       "nuevo" if nuevo else "")
+
     def ing(self):
         s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
         self.correr(lambda: self.log(login(s,u,p)))
 
-    def sal(self):
+    def ver_mov(self):
         s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
-        self.correr(lambda: [self.after(0, self._fila, x) for x in saldo(s,u,p)])
+        self.vistos = set()
+        def tarea():
+            r, saldo, filas = entrar(s)
+            self.log(r)
+            if r == "ok": self.volcar_filas(saldo, filas, marcar=True)
+        self.correr(tarea)
 
-    def mov(self):
-        s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
-        self.correr(lambda: [self.after(0, self._fila, x) for x in movimientos(s,u,p)])
+    def act(self):
+        s = self.s.get()
+        def tarea():
+            r = refrescar(s)
+            if r != "ok":
+                self.log(r); return
+            root = volcar(s)
+            if root is None: return
+            saldo, filas = parse(root)
+            self.volcar_filas(saldo, filas, marcar=True)
+        self.correr(tarea)
+
+    def vigilar(self):
+        if self.vigilando:
+            self.vigilando = False; self.vig.configure(text="Vigilar"); return
+        self.vigilando = True; self.vig.configure(text="Detener")
+        s = self.s.get()
+        def bucle():
+            while self.vigilando:
+                try:
+                    if refrescar(s) == "ok":
+                        root = volcar(s)
+                        if root is not None:
+                            saldo, filas = parse(root)
+                            self.volcar_filas(saldo, filas, marcar=True)
+                except Exception as e:
+                    self.log("ERROR: %s" % e)
+                for _ in range(20):
+                    if not self.vigilando: break
+                    time.sleep(1)
+        Thread(target=bucle, daemon=True).start()
 
     def vol(self):
         s = self.s.get()
-        self.correr(lambda: adb(s,"shell","input","keyevent","4"))
-
-    def ver(self):
-        s = self.s.get()
-        def tarea():
-            tap(s, OJO); time.sleep(0.8)
-            for x in leer(s): self.log(x)
-        self.correr(tarea)
+        self.correr(lambda: (atras(s), time.sleep(0.8), atras(s)))
 
     def guardar(self):
-        s = self.s.get()
         ruta = "/home/pccuentas/movs"
-        try:
-            import os; os.makedirs(ruta, exist_ok=True)
-            nom = "%s/%s-%s.txt" % (ruta, s, datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-            open(nom, "w").write(self.out.get("1.0", "end"))
-            self.log("guardado en " + nom)
-        except Exception as e:
-            self.log("no pude guardar: %s" % e)
+        os.makedirs(ruta, exist_ok=True)
+        nom = "%s/%s-%s.txt" % (ruta, self.s.get(), datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        open(nom, "w").write(self.out.get("1.0", "end"))
+        self.log("guardado en " + nom)
 
-    def _fila(self, x):
-        etq = "monto" if AMT.search(x) else ""
+    def _fila(self, x, etq=""):
         self.out.insert("end", x + "\n", etq); self.out.see("end")
 
 if __name__ == "__main__": App().mainloop()
