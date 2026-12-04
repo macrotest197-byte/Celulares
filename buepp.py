@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import datetime, os, re, shlex, subprocess, time
+import json, os, re, shlex, subprocess, time
 import xml.etree.ElementTree as ET
 import tkinter as tk
 from tkinter import ttk
@@ -7,13 +7,13 @@ from threading import Thread
 
 PKG, EMAIL, PASS, OJO, BTN = "com.buepp", (360,458), (360,637), (631,639), (360,1307)
 FLECHA, OJO_CARD = (197, 118), (332, 266)
+CREDS = "/home/pccuentas/buepp_creds.json"
 MONTO = re.compile(r"^[-+]?\s?\$?\s?\d[\d.,]*[.,]\d{2}$")
 FECHA = re.compile(r"^\d{2}/\d{2}$")
 TIPOS = {"TRANSFERENCIA","EXTRACCION","EXTRACCIÓN","DEPOSITO","DEPÓSITO","COMPRA",
          "PAGO","DEBITO","DÉBITO","CREDITO","CRÉDITO","SERVICIO","IMPUESTO","RETIRO"}
 NOISE = {"ÚLTIMOS MOVIMIENTOS","ULTIMOS MOVIMIENTOS","VER TODOS","SALDO"}
-ACCIONES = {"Ingresar","Transferir","Servicios","Transporte","Celular","Tarjetas",
-            "Inversiones","Préstamos","Extracción","Ver más","Cuentas","Actividad","Inicio","Promociones"}
+ACCIONES = {"Ingresar","Transferir","Extracción","Inversiones","Cuentas","Actividad","Ver más"}
 
 def adb(s, *a, t=20):
     return subprocess.run(["adb","-s",s,*a], text=True, capture_output=True, timeout=t)
@@ -133,10 +133,17 @@ def parse_home(root):
     nombre = ""
     if saludo:
         y0, x0 = saludo
-        cand = [(y, t) for y,x1,_,_,t in ns if 0 < y-y0 < 90 and abs(x1-x0) < 220 and es_nombre(t)]
+        cand = [(y,t) for y,x1,_,_,t in ns if 0 < y-y0 < 90 and abs(x1-x0) < 220 and es_nombre(t)]
         if cand: nombre = sorted(cand)[0][1]
-    saldo = next((t for y,x1,_,_,t in ns if 240 < y < 520 and MONTO.match(t) and x1 < 420), None)
     cuenta = next((t for _,_,_,_,t in ns if "CA $" in t), None)
+    saldo = None
+    if cuenta:
+        yc = next(y for y,_,_,_,t in ns if t == cuenta)
+        cand = [(y,t) for y,x1,_,_,t in ns if yc-150 < y < yc and MONTO.match(t) and x1 < 430]
+        if cand: saldo = sorted(cand)[-1][1]
+    if not saldo:
+        cand = [(y,t) for y,x1,_,_,t in ns if y < 520 and MONTO.match(t) and x1 < 430]
+        if cand: saldo = sorted(cand)[0][1]
     acciones = [(x1,y1,x2,y2,t) for y1,x1,x2,y2,t in ns if t in ACCIONES]
     return nombre, saldo, cuenta, acciones
 
@@ -184,42 +191,32 @@ def entrar(s):
     saldo, cuenta, filas = parse(root)
     return "ok", saldo, cuenta, filas
 
-def refrescar(s):
-    atras_app(s); time.sleep(1.7)
-    root = volcar(s)
-    if root is None: return "sin volcado"
-    if root.get("package") != PKG or "Ver todos" not in txt(root):
-        adb(s,"shell","monkey","-p",PKG,"-c","android.intent.category.LAUNCHER","1"); time.sleep(4)
-        r, _, _, _ = entrar(s); return "reentré: " + r
-    tocar_texto(s, "Ver todos"); time.sleep(2.2)
-    root = volcar(s)
-    if root is None: return "sin volcado"
-    if "CBU" in txt(root): return "no abrió la lista"
-    return "ok"
-
 class App(tk.Tk):
     def __init__(self):
-        super().__init__(); self.title("Buepp ciego"); self.geometry("680x780")
-        self.ocupado = False; self.vigilando = False; self.vistos = set()
+        super().__init__(); self.title("Buepp"); self.geometry("680x800")
+        self.ocupado = False; self.vistos = set()
         self.crudo = tk.BooleanVar(master=self, value=False)
+        self.operador = tk.BooleanVar(master=self, value=False)
         f = ttk.Frame(self, padding=10); f.pack(fill="x")
         ttk.Label(f, text="Serial").grid(row=0, column=0, sticky="w")
         self.s = ttk.Entry(f, width=22); self.s.grid(row=0, column=1, sticky="w")
+        self.s.bind("<FocusOut>", lambda e: self.cargar())
         ttk.Label(f, text="Usuario").grid(row=1, column=0, sticky="w")
         self.u = ttk.Entry(f, width=40); self.u.grid(row=1, column=1, sticky="w")
         ttk.Label(f, text="Clave").grid(row=2, column=0, sticky="w")
         self.p = ttk.Entry(f, width=40, show="*"); self.p.grid(row=2, column=1, sticky="w")
-        b = ttk.Frame(self, padding=10); b.pack(fill="x")
-        ttk.Button(b, text="Ingresar", command=self.ing).pack(side="left")
-        ttk.Button(b, text="Inicio", command=self.inicio).pack(side="left", padx=4)
-        ttk.Button(b, text="Ver movimientos", command=self.ver_mov).pack(side="left", padx=4)
-        ttk.Button(b, text="Actualizar", command=self.act).pack(side="left", padx=4)
-        self.vig = ttk.Button(b, text="Vigilar", command=self.vigilar); self.vig.pack(side="left", padx=4)
-        ttk.Button(b, text="Guardar", command=self.guardar).pack(side="left", padx=4)
-        ttk.Checkbutton(b, text="Crudo", variable=self.crudo).pack(side="left", padx=6)
+        b = ttk.Frame(f); b.grid(row=3, column=1, sticky="w", pady=6)
+        ttk.Button(b, text="Guardar datos", command=self.guardar_creds).pack(side="left")
+        ttk.Checkbutton(b, text="Modo operador", variable=self.operador,
+                        command=self.rechips).pack(side="left", padx=8)
+        ttk.Checkbutton(b, text="Crudo", variable=self.crudo).pack(side="left")
+
+        b2 = ttk.Frame(self, padding=10); b2.pack(fill="x")
+        ttk.Button(b2, text="Abrir cuenta", command=self.abrir).pack(side="left")
+        ttk.Button(b2, text="Ver movimientos", command=self.ver_mov).pack(side="left", padx=4)
 
         self.acciones = ttk.Frame(self, padding=(10, 0)); self.acciones.pack(fill="x")
-        self.out = tk.Text(self, wrap="word", height=28, bg="#ffffff", fg="#111827",
+        self.out = tk.Text(self, wrap="word", height=26, bg="#ffffff", fg="#111827",
                            relief="flat", padx=14, pady=10)
         self.out.pack(fill="both", expand=True, padx=10, pady=10)
         self.out.tag_configure("linea", font=("Sans", 10), tabs=("620", "right"))
@@ -232,6 +229,8 @@ class App(tk.Tk):
         self.out.tag_configure("rojo", foreground="#b91c1c", font=("Sans", 11, "bold"))
         self.out.tag_configure("fecha", foreground="#6b7280", font=("Sans", 8), tabs=("620", "right"))
         self.out.tag_configure("crudo", font=("Mono", 9))
+        self._acciones = []
+        self.cargar()
 
     def log(self, t): self.after(0, self._log, t)
     def _log(self, t):
@@ -247,12 +246,33 @@ class App(tk.Tk):
             finally: self.ocupado = False
         Thread(target=trabajo, daemon=True).start()
 
+    def cargar(self):
+        try:
+            d = json.load(open(CREDS))
+            c = d.get(self.s.get().strip())
+            if c:
+                self.u.delete(0,"end"); self.u.insert(0, c.get("user",""))
+                self.p.delete(0,"end"); self.p.insert(0, c.get("pass",""))
+        except Exception: pass
+
+    def guardar_creds(self):
+        serial = self.s.get().strip()
+        if not serial: return self.log("falta el serial")
+        try: d = json.load(open(CREDS))
+        except Exception: d = {}
+        d[serial] = {"user": self.u.get(), "pass": self.p.get()}
+        json.dump(d, open(CREDS,"w"), indent=1); os.chmod(CREDS, 0o600)
+        self.log("datos guardados para " + serial)
+
+    def rechips(self): self.chips(self._acciones, self.s.get())
+
     def chips(self, acciones, s):
         for w in self.acciones.winfo_children(): w.destroy()
-        for x1,y1,x2,y2,t in acciones[:14]:
+        self._acciones = acciones
+        for x1,y1,x2,y2,t in acciones:
+            if self.operador.get() and t == "Transferir": continue
             c = ((x1+x2)//2, (y1+y2)//2)
-            ttk.Button(self.acciones, text=t, width=len(t)+2,
-                       command=lambda c=c: tap(s, c)).pack(side="left", padx=2, pady=2)
+            ttk.Button(self.acciones, text=t, command=lambda c=c: tap(s, c)).pack(side="left", padx=2, pady=2)
 
     def _pintar_home(self, nombre, saldo, cuenta):
         self.out.delete("1.0","end")
@@ -276,22 +296,7 @@ class App(tk.Tk):
             self.out.insert("end", "\t" + f["fecha"] + "\n\n", "fecha")
         self.out.see("end")
 
-    def mostrar(self, saldo, cuenta, filas, marcar=False):
-        if self.crudo.get():
-            root = volcar(self.s.get())
-            for y,_,_,_,t in (nodos(root) if root is not None else []):
-                self.after(0, self._raw, t)
-            return
-        self.after(0, self._pintar, saldo, cuenta, filas, marcar)
-
-    def _raw(self, t):
-        self.out.insert("end", t + "\n", "crudo"); self.out.see("end")
-
-    def ing(self):
-        s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
-        self.correr(lambda: self.log(login(s,u,p)))
-
-    def inicio(self):
+    def abrir(self):
         s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
         def tarea():
             root = volcar(s)
@@ -318,45 +323,7 @@ class App(tk.Tk):
         def tarea():
             r, saldo, cuenta, filas = entrar(s)
             self.log(r)
-            if r == "ok": self.mostrar(saldo, cuenta, filas, marcar=True)
+            if r == "ok": self.after(0, self._pintar, saldo, cuenta, filas, True)
         self.correr(tarea)
-
-    def act(self):
-        s = self.s.get()
-        def tarea():
-            r = refrescar(s)
-            self.log(r)
-            if "ok" not in r: return
-            root = volcar(s)
-            if root is None: return
-            saldo, cuenta, filas = parse(root)
-            self.mostrar(saldo, cuenta, filas, marcar=True)
-        self.correr(tarea)
-
-    def vigilar(self):
-        if self.vigilando:
-            self.vigilando = False; self.vig.configure(text="Vigilar"); return
-        self.vigilando = True; self.vig.configure(text="Detener")
-        s = self.s.get()
-        def bucle():
-            while self.vigilando:
-                try:
-                    if refrescar(s) == "ok":
-                        root = volcar(s)
-                        if root is not None:
-                            saldo, cuenta, filas = parse(root)
-                            self.mostrar(saldo, cuenta, filas, marcar=True)
-                except Exception as e:
-                    self.log("ERROR: %s" % e)
-                for _ in range(20):
-                    if not self.vigilando: break
-                    time.sleep(1)
-        Thread(target=bucle, daemon=True).start()
-
-    def guardar(self):
-        ruta = "/home/pccuentas/movs"; os.makedirs(ruta, exist_ok=True)
-        nom = "%s/%s-%s.txt" % (ruta, self.s.get(), datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-        open(nom, "w").write(self.out.get("1.0", "end"))
-        self.log("guardado en " + nom)
 
 if __name__ == "__main__": App().mainloop()
