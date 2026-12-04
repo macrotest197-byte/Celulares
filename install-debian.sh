@@ -13,11 +13,16 @@ OPS=(operador1 operador2 operador3)
 id "$ADMIN_USER" >/dev/null 2>&1 || { echo "No existe el usuario administrador $ADMIN_USER"; exit 1; }
 
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y python3-tk adb scrcpy
+DEBIAN_FRONTEND=noninteractive apt-get install -y python3-tk adb scrcpy android-sdk-platform-tools-common
 getent group "$PANEL_GROUP" >/dev/null || groupadd --system "$PANEL_GROUP"
+getent group plugdev >/dev/null || groupadd plugdev
 usermod -aG "$PANEL_GROUP" "$ADMIN_USER"
+usermod -aG plugdev "$ADMIN_USER"
 for u in "${OPS[@]}"; do
-  if id "$u" >/dev/null 2>&1; then usermod -aG "$PANEL_GROUP" "$u"; fi
+  if id "$u" >/dev/null 2>&1; then
+    usermod -aG "$PANEL_GROUP" "$u"
+    usermod -aG plugdev "$u"
+  fi
 done
 
 install -d -m 0755 /opt/golden-phone-panel
