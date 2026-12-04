@@ -336,8 +336,8 @@ class PhonePanel:
                     continue
                 if stop_event.is_set(): break
                 if self.saved.get(serial, {}).get("auto_app") == "buepp":
-cmd = ["python3", BUEPP, "--serial", transport, "--clave", serial, "--auto"]
-etiqueta = "Buepp"
+                    cmd = ["python3", BUEPP, "--serial", transport, "--clave", serial, "--auto"]
+                    etiqueta = "Buepp"
                 else:
                     cmd = ["scrcpy", "--serial", transport, "--window-title", f"Celulares · {alias}"]
                     etiqueta = "Wi‑Fi" if ":" in transport else "USB"
