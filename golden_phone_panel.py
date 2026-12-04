@@ -13,6 +13,7 @@ from tkinter import ttk, messagebox
 from pathlib import Path
 
 DB_PATH = Path(os.environ.get("GOLDEN_PHONE_DB", "/var/lib/golden-phone-panel/phones.sqlite3"))
+BUEPP = "/opt/golden-phone-panel/buepp.py"
 ADMIN_USER = os.environ.get("GOLDEN_PHONE_ADMIN", "pccuentas")
 GROUPS = ("Princi", "VIP", "BetX")
 OPERATORS = ("operador1", "operador2", "operador3")
@@ -41,6 +42,9 @@ def db_connect(readonly=False):
         cols = {r[1] for r in con.execute("PRAGMA table_info(phones)")}
         if "wifi_addr" not in cols:
             con.execute("ALTER TABLE phones ADD COLUMN wifi_addr TEXT")
+            con.commit()
+        if "auto_app" not in cols:
+            con.execute("ALTER TABLE phones ADD COLUMN auto_app TEXT NOT NULL DEFAULT ''")
             con.commit()
     con.row_factory = sqlite3.Row
     return con
@@ -123,6 +127,10 @@ class PhonePanel:
         self.apps_var = tk.StringVar()
         self.apps_entry = ttk.Entry(form, textvariable=self.apps_var)
         self.apps_entry.grid(row=2, column=2, sticky="ew", padx=(0, 12))
+        ttk.Label(form, text="Abre al proyectar").grid(row=1, column=4, sticky="w")
+        self.auto_var = tk.StringVar(value="Video (scrcpy)")
+        self.auto_box = ttk.Combobox(form, textvariable=self.auto_var, values=("Video (scrcpy)", "Buepp"), state="readonly", width=16)
+        self.auto_box.grid(row=2, column=4, sticky="ew", padx=(12, 0))
         ttk.Label(form, text="Asignar a").grid(row=1, column=3, sticky="w")
         ops = ttk.Frame(form); ops.grid(row=2, column=3, sticky="w")
         self.op_vars = {}
@@ -143,10 +151,9 @@ class PhonePanel:
         self.wifi_btn.pack(side="left", padx=(8, 0))
         self.usb_btn = ttk.Button(actions, text="Volver a USB", command=self.return_to_usb)
         self.usb_btn.pack(side="left", padx=(8, 0))
-        self.access_note = ttk.Label(outer, text="Cada teléfono se identifica por su serial USB; no se guardan contraseñas de las apps.", style="Hint.TLabel")
+        self.access_note = ttk.Label(outer, text="Cada teléfono se identifica por su serial USB; las credenciales de Buepp se guardan aparte, en la carpeta del panel.", style="Hint.TLabel")
         self.access_note.pack(anchor="w", pady=(4, 0))
         if not self.is_admin:
-            # Vista de operador: lista asignada + abrir/cerrar proyección solamente.
             self.sel_label.configure(text="Elegí un teléfono asignado para recibir su proyección")
             self.start_btn.configure(text="Recibir / controlar proyección")
             self.stop_btn.configure(text="Cerrar mi proyección")
@@ -251,6 +258,7 @@ class PhonePanel:
         route = "USB + Wi‑Fi" if d.get("wifi_serial") and d.get("usb_serial") else ("Wi‑Fi" if d.get("wifi_serial") else ("USB" if d.get("usb_serial") else "desconectado"))
         self.sel_label.configure(text=f"Serial: {serial}  ·  Modelo: {d.get('model') or 'no disponible'}  ·  Vía: {route}")
         self.alias_var.set(meta.get("alias", "")); self.group_var.set(meta.get("group_name", "")); self.apps_var.set(meta.get("apps", ""))
+        self.auto_var.set("Buepp" if meta.get("auto_app") == "buepp" else "Video (scrcpy)")
         assigned = (meta.get("operators", "") or "").split(",")
         for n, v in self.op_vars.items(): v.set(n in assigned)
     def save(self):
@@ -263,13 +271,14 @@ class PhonePanel:
         alias = self.alias_var.get().strip()
         if not alias: messagebox.showerror("Falta nombre", "Escribí el nombre o titular de referencia."); return
         assigned = ",".join(n for n,v in self.op_vars.items() if v.get())
+        auto = "buepp" if self.auto_var.get() == "Buepp" else ""
         con = db_connect()
         try:
-            con.execute("""INSERT INTO phones(serial,alias,group_name,apps,operators,note,updated_at)
-              VALUES(?,?,?,?,?,'',CURRENT_TIMESTAMP) ON CONFLICT(serial) DO UPDATE SET
+            con.execute("""INSERT INTO phones(serial,alias,group_name,apps,operators,note,auto_app,updated_at)
+              VALUES(?,?,?,?,?,'',?,CURRENT_TIMESTAMP) ON CONFLICT(serial) DO UPDATE SET
               alias=excluded.alias,group_name=excluded.group_name,apps=excluded.apps,
-              operators=excluded.operators,updated_at=CURRENT_TIMESTAMP""",
-              (serial, alias, group_name, self.apps_var.get().strip(), assigned))
+              operators=excluded.operators,auto_app=excluded.auto_app,updated_at=CURRENT_TIMESTAMP""",
+              (serial, alias, group_name, self.apps_var.get().strip(), assigned, auto))
             con.commit()
             try: os.chmod(DB_PATH, 0o640)
             except OSError: pass
@@ -326,10 +335,16 @@ class PhonePanel:
                     stop_event.wait(3)
                     continue
                 if stop_event.is_set(): break
+                if self.saved.get(serial, {}).get("auto_app") == "buepp":
+                    cmd = ["python3", BUEPP, "--serial", transport, "--auto"]
+                    etiqueta = "Buepp"
+                else:
+                    cmd = ["scrcpy", "--serial", transport, "--window-title", f"Celulares · {alias}"]
+                    etiqueta = "Wi‑Fi" if ":" in transport else "USB"
                 try:
-                    proc = subprocess.Popen(["scrcpy", "--serial", transport, "--window-title", f"Celulares · {alias}"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
                 except FileNotFoundError:
-                    self.projection_states[serial] = "Error: falta scrcpy"
+                    self.projection_states[serial] = "Error: falta el lanzador"
                     stop_event.set()
                     break
                 except Exception as e:
@@ -337,7 +352,7 @@ class PhonePanel:
                     stop_event.set()
                     break
                 self.scrcpy_procs[serial] = proc
-                self.projection_states[serial] = f"Activa · {'Wi‑Fi' if ':' in transport else 'USB'}"
+                self.projection_states[serial] = f"Activa · {etiqueta}"
                 while not stop_event.is_set() and proc.poll() is None:
                     if stop_event.wait(3): break
                     try: state = run(["adb", "-s", transport, "get-state"], timeout=6)
@@ -493,7 +508,7 @@ class PhonePanel:
         if self._is_projecting(serial):
             self._stop_projection(serial)
         else:
-            messagebox.showinfo("Sin proyección local", "No tengo registrada una ventana iniciada desde esta sesión. Cerrá su ventana scrcpy normalmente.")
+            messagebox.showinfo("Sin proyección local", "No tengo registrada una ventana iniciada desde esta sesión. Cerrá su ventana normalmente.")
 
     def _stop_projection(self, serial, render=True):
         event = self.projection_events.get(serial)
