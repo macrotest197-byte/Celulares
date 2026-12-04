@@ -24,6 +24,21 @@ def tap(s, xy): adb(s,"shell","input","tap",str(xy[0]),str(xy[1]))
 def escribir(s, txt): adb(s,"shell","input","text",shlex.quote(txt.replace(" ","%s")))
 def txt(root): return ET.tostring(root, encoding="unicode") if root is not None else ""
 
+def endpoint_de(serial):
+    try:
+        out = subprocess.run(["adb","devices"], text=True, capture_output=True, timeout=10).stdout
+    except subprocess.TimeoutExpired:
+        return serial
+    for linea in out.splitlines()[1:]:
+        bits = linea.split()
+        if len(bits) < 2 or bits[1] != "device": continue
+        ep = bits[0]
+        if ep == serial: return ep
+        if ":" in ep:
+            p = adb(ep, "shell", "getprop", "ro.serialno", t=5)
+            if (p.stdout or "").strip() == serial: return ep
+    return serial
+
 def volcar(s):
     for _ in range(3):
         try:
@@ -294,6 +309,14 @@ class App(tk.Tk):
 
     def recargar_sel(self): self.sel["values"] = sorted(self.leer_creds().keys())
 
+    def clave(self, v=None):
+        v = (v if v is not None else self.s.get()).strip()
+        if ":" in v:
+            p = adb(v, "shell", "getprop", "ro.serialno", t=6)
+            c = (p.stdout or "").strip()
+            if re.fullmatch(r"[A-Za-z0-9._-]{6,24}", c): return c
+        return v
+
     def elegir(self, _e=None):
         c = self.leer_creds().get(self.sel.get())
         if not c: return
@@ -302,13 +325,13 @@ class App(tk.Tk):
         self.p.delete(0,"end"); self.p.insert(0, c.get("pass",""))
 
     def cargar(self):
-        c = self.leer_creds().get(self.s.get().strip())
+        c = self.leer_creds().get(self.clave())
         if c:
             self.u.delete(0,"end"); self.u.insert(0, c.get("user",""))
             self.p.delete(0,"end"); self.p.insert(0, c.get("pass",""))
 
     def guardar_creds(self):
-        serial = self.s.get().strip()
+        serial = self.clave()
         if not serial: return self.log("falta el serial")
         d = self.leer_creds()
         d[serial] = {"user": self.u.get(), "pass": self.p.get()}
@@ -346,9 +369,10 @@ class App(tk.Tk):
         self.out.see("end")
 
     def abrir(self):
-        s, u, p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
+        s = endpoint_de(self.s.get().strip()); clave = self.clave()
+        u, p = self.u.get(), self.p.get(); self.limpiar()
         def tarea():
-            if not u or not p: return self.log("sin credenciales guardadas para " + s)
+            if not u or not p: return self.log("sin credenciales guardadas para " + clave)
             root = volcar(s)
             if root is None: return self.log("sin volcado")
             if "Iniciar sesión" in txt(root):
@@ -368,7 +392,7 @@ class App(tk.Tk):
         self.correr(tarea)
 
     def ver_mov(self):
-        s = self.s.get(); self.limpiar()
+        s = endpoint_de(self.s.get().strip()); self.limpiar()
         def tarea():
             r, saldo, cuenta, filas = entrar(s)
             self.log(r)
@@ -376,10 +400,8 @@ class App(tk.Tk):
         self.correr(tarea)
 
     def volver(self):
-        s = self.s.get()
-        self.correr(lambda: atras_back(s))
-
-def atras_back(s): atras_app(s)
+        s = endpoint_de(self.s.get().strip())
+        self.correr(lambda: atras_app(s))
 
 if __name__ == "__main__":
     serial = ""
