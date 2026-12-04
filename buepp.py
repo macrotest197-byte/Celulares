@@ -106,13 +106,26 @@ def en_detalle(s): return "Detalle de cuenta" in txt(volcar(s))
 def abrir_detalle(s):
     root = volcar(s)
     if root is None: return False
-    obj = next(((x1,y1,x2,y2) for y1,x1,x2,y2,t in nodos(root) if "CA $" in t or "CA$" in t), None)
-    if not obj: return False
-    x1,y1,x2,y2 = obj
-    tap(s, ((x1+x2)//2, (y1+y2)//2)); time.sleep(2.2)
+    cands = []
+    for n in root.iter("node"):
+        if n.get("clickable") != "true": continue
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds",""))
+        if not m: continue
+        x1,y1,x2,y2 = map(int, m.groups())
+        if 220 < y1 < 400 and x1 > 500:
+            cands.append((x1, x2, y1, y2))
+    for x1,x2,y1,y2 in sorted(cands):
+        tap(s, ((x1+x2)//2, (y1+y2)//2)); time.sleep(2.2)
+        if en_detalle(s): return True
+    tap(s, (562, 322)); time.sleep(2.2)
     if en_detalle(s): return True
-    tap(s, (650, (y1+y2)//2 - 12)); time.sleep(2.2)
-    return en_detalle(s)
+    obj = next(((x1,y1,x2,y2) for y1,x1,x2,y2,t in nodos(root) if "CA $" in t or "CA$" in t), None)
+    if obj:
+        x1,y1,x2,y2 = obj
+        tap(s, ((x1+x2)//2, (y1+y2)//2)); time.sleep(2.2)
+        return en_detalle(s)
+    return False
+    
 
 def atras_app(s):
     root = volcar(s)
