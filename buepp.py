@@ -239,9 +239,10 @@ def entrar(s):
     return "ok", saldo, cuenta, filas
 
 class App(tk.Tk):
-    def __init__(self, serial="", auto=False):
+    def __init__(self, serial="", auto=False, clave_fija=""):
         super().__init__(); self.title("Buepp"); self.geometry("680x780")
         self.ocupado = False; self.vistos = set(); self.serial = serial
+        self.clave_fija = clave_fija
         self.crudo = tk.BooleanVar(master=self, value=False)
 
         self.form = ttk.Frame(self, padding=10)
@@ -310,6 +311,7 @@ class App(tk.Tk):
     def recargar_sel(self): self.sel["values"] = sorted(self.leer_creds().keys())
 
     def clave(self, v=None):
+        if self.clave_fija: return self.clave_fija
         v = (v if v is not None else self.s.get()).strip()
         if ":" in v:
             p = adb(v, "shell", "getprop", "ro.serialno", t=6)
@@ -404,8 +406,10 @@ class App(tk.Tk):
         self.correr(lambda: atras_app(s))
 
 if __name__ == "__main__":
-    serial = ""
+    serial = clave = ""
     auto = "--auto" in sys.argv
     if "--serial" in sys.argv:
         serial = sys.argv[sys.argv.index("--serial") + 1]
-    App(serial, auto).mainloop()
+    if "--clave" in sys.argv:
+        clave = sys.argv[sys.argv.index("--clave") + 1]
+    App(serial, auto, clave).mainloop()
