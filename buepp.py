@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, re, shlex, subprocess, time
+import getpass, json, os, re, shlex, subprocess, sys, time
 import xml.etree.ElementTree as ET
 import tkinter as tk
 from tkinter import ttk
@@ -8,6 +8,9 @@ from threading import Thread
 PKG, EMAIL, PASS, OJO, BTN = "com.buepp", (360,458), (360,637), (631,639), (360,1307)
 FLECHA, OJO_CARD, CHEVRON = (197, 118), (332, 266), (562, 322)
 CREDS = "/home/pccuentas/buepp_creds.json"
+ADMIN = os.environ.get("GOLDEN_PHONE_ADMIN", "pccuentas")
+USUARIO = getpass.getuser()
+ES_ADMIN = USUARIO == ADMIN
 MONTO = re.compile(r"^[-+]?\s?\$?\s?\d[\d.,]*[.,]\d{2}$")
 FECHA = re.compile(r"^\d{2}/\d{2}$")
 TIPOS = r"(TRANSFERENCIA|EXTRACCI[OÓ]N|DEP[OÓ]SITO|COMPRA|PAGO|D[EÉ]BITO|CR[EÉ]DITO|RETIRO)"
@@ -39,12 +42,12 @@ def esperar_hasta(s, pred, timeout=8):
     fin = time.time() + timeout
     while time.time() < fin:
         root = volcar(s)
-        if root is not None and pred(txt(root)): return root
+        if root is not None and pred(root): return root
         time.sleep(0.25)
     return None
 
 def esperar(s, *textos, timeout=8):
-    return esperar_hasta(s, lambda t: any(x in t for x in textos), timeout)
+    return esperar_hasta(s, lambda r: any(x in txt(r) for x in textos), timeout)
 
 def ocultar_teclado(s):
     p = adb(s,"shell","dumpsys","input_method")
@@ -74,7 +77,7 @@ def login(s, usuario, clave):
     root = esperar_hasta(s, boton_activo, timeout=4) or volcar(s)
     if root is not None and not boton_activo(root): return "el boton sigue deshabilitado"
     tap(s, BTN)
-    root = esperar_hasta(s, lambda t: "Iniciar sesión" not in t, timeout=12)
+    root = esperar_hasta(s, lambda r: "Iniciar sesión" not in txt(r), timeout=12)
     return "login OK" if root is not None else "no pasó del login (clave incorrecta?)"
 
 def nodos(root):
@@ -111,8 +114,6 @@ def es_nombre(t):
 def es_codigo(t):
     limpio = re.sub(r"[-\s]", "", t)
     return len(limpio) >= 6 and sum(c.isdigit() for c in limpio)/len(limpio) > 0.6
-
-def en_detalle(s): return "Detalle de cuenta" in txt(volcar(s))
 
 def abrir_detalle(s, root=None):
     root = root if root is not None else volcar(s)
@@ -217,33 +218,36 @@ def entrar(s):
         root = esperar(s, "Ver todos", timeout=6)
     if root is None: return "no llegué al detalle", None, None, []
     tocar_texto(s, "Ver todos", root=root)
-    root = esperar_hasta(s, lambda x: "MOVIMIENTOS" in x and "CBU" not in x, timeout=8) or volcar(s)
+    root = esperar_hasta(s, lambda r: "MOVIMIENTOS" in txt(r) and "CBU" not in txt(r), timeout=8) or volcar(s)
     if root is None: return "sin volcado", None, None, []
     saldo, cuenta, filas = parse(root)
     return "ok", saldo, cuenta, filas
 
 class App(tk.Tk):
-    def __init__(self):
-        super().__init__(); self.title("Buepp"); self.geometry("680x800")
-        self.ocupado = False; self.vistos = set()
+    def __init__(self, serial="", auto=False):
+        super().__init__(); self.title("Buepp"); self.geometry("680x780")
+        self.ocupado = False; self.vistos = set(); self.serial = serial
         self.crudo = tk.BooleanVar(master=self, value=False)
-        self.operador = tk.BooleanVar(master=self, value=False)
-        f = ttk.Frame(self, padding=10); f.pack(fill="x")
-        ttk.Label(f, text="Guardado").grid(row=0, column=0, sticky="w")
-        self.sel = ttk.Combobox(f, state="readonly", width=30)
-        self.sel.grid(row=0, column=1, sticky="w")
-        self.sel.bind("<<ComboboxSelected>>", self.elegir)
-        ttk.Label(f, text="Serial").grid(row=1, column=0, sticky="w")
-        self.s = ttk.Entry(f, width=22); self.s.grid(row=1, column=1, sticky="w")
-        ttk.Label(f, text="Usuario").grid(row=2, column=0, sticky="w")
-        self.u = ttk.Entry(f, width=40); self.u.grid(row=2, column=1, sticky="w")
-        ttk.Label(f, text="Clave").grid(row=3, column=0, sticky="w")
-        self.p = ttk.Entry(f, width=40, show="*"); self.p.grid(row=3, column=1, sticky="w")
-        b = ttk.Frame(f); b.grid(row=4, column=1, sticky="w", pady=6)
-        ttk.Button(b, text="Guardar datos", command=self.guardar_creds).pack(side="left")
-        ttk.Checkbutton(b, text="Modo operador", variable=self.operador,
-                        command=self.rechips).pack(side="left", padx=8)
-        ttk.Checkbutton(b, text="Crudo", variable=self.crudo).pack(side="left")
+
+        self.form = ttk.Frame(self, padding=10)
+        if ES_ADMIN:
+            self.form.pack(fill="x")
+            ttk.Label(self.form, text="Guardado").grid(row=0, column=0, sticky="w")
+            self.sel = ttk.Combobox(self.form, state="readonly", width=30)
+            self.sel.grid(row=0, column=1, sticky="w")
+            self.sel.bind("<<ComboboxSelected>>", self.elegir)
+            ttk.Label(self.form, text="Serial").grid(row=1, column=0, sticky="w")
+            self.s = ttk.Entry(self.form, width=22); self.s.grid(row=1, column=1, sticky="w")
+            ttk.Label(self.form, text="Usuario").grid(row=2, column=0, sticky="w")
+            self.u = ttk.Entry(self.form, width=40); self.u.grid(row=2, column=1, sticky="w")
+            ttk.Label(self.form, text="Clave").grid(row=3, column=0, sticky="w")
+            self.p = ttk.Entry(self.form, width=40, show="*"); self.p.grid(row=3, column=1, sticky="w")
+            b = ttk.Frame(self.form); b.grid(row=4, column=1, sticky="w", pady=6)
+            ttk.Button(b, text="Guardar datos", command=self.guardar_creds).pack(side="left")
+            ttk.Checkbutton(b, text="Crudo", variable=self.crudo).pack(side="left", padx=8)
+            self.recargar_sel()
+        else:
+            self.s = tk.Entry(self); self.u = tk.Entry(self); self.p = tk.Entry(self)
 
         b2 = ttk.Frame(self, padding=10); b2.pack(fill="x")
         ttk.Button(b2, text="Abrir cuenta", command=self.abrir).pack(side="left")
@@ -265,7 +269,10 @@ class App(tk.Tk):
         self.out.tag_configure("fecha", foreground="#6b7280", font=("Sans", 8), tabs=("620", "right"))
         self.out.tag_configure("crudo", font=("Mono", 9))
         self._acciones = []
-        self.recargar_sel()
+        if serial:
+            self.s.insert(0, serial)
+            self.cargar()
+            if auto: self.after(600, self.abrir)
 
     def log(self, t): self.after(0, self._log, t)
     def _log(self, t):
@@ -294,6 +301,12 @@ class App(tk.Tk):
         self.u.delete(0,"end"); self.u.insert(0, c.get("user",""))
         self.p.delete(0,"end"); self.p.insert(0, c.get("pass",""))
 
+    def cargar(self):
+        c = self.leer_creds().get(self.s.get().strip())
+        if c:
+            self.u.delete(0,"end"); self.u.insert(0, c.get("user",""))
+            self.p.delete(0,"end"); self.p.insert(0, c.get("pass",""))
+
     def guardar_creds(self):
         serial = self.s.get().strip()
         if not serial: return self.log("falta el serial")
@@ -302,13 +315,11 @@ class App(tk.Tk):
         json.dump(d, open(CREDS,"w"), indent=1); os.chmod(CREDS, 0o600)
         self.recargar_sel(); self.log("datos guardados para " + serial)
 
-    def rechips(self): self.chips(self._acciones, self.s.get())
-
     def chips(self, acciones, s):
         for w in self.acciones.winfo_children(): w.destroy()
         self._acciones = acciones
         for x1,y1,x2,y2,t in acciones:
-            if self.operador.get() and t == "Transferir": continue
+            if not ES_ADMIN and t == "Transferir": continue
             c = ((x1+x2)//2, (y1+y2)//2)
             ttk.Button(self.acciones, text=t, command=lambda c=c: tap(s, c)).pack(side="left", padx=2, pady=2)
 
@@ -335,8 +346,9 @@ class App(tk.Tk):
         self.out.see("end")
 
     def abrir(self):
-        s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
+        s, u, p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
         def tarea():
+            if not u or not p: return self.log("sin credenciales guardadas para " + s)
             root = volcar(s)
             if root is None: return self.log("sin volcado")
             if "Iniciar sesión" in txt(root):
@@ -365,6 +377,13 @@ class App(tk.Tk):
 
     def volver(self):
         s = self.s.get()
-        self.correr(lambda: atras_app(s))
+        self.correr(lambda: atras_back(s))
 
-if __name__ == "__main__": App().mainloop()
+def atras_back(s): atras_app(s)
+
+if __name__ == "__main__":
+    serial = ""
+    auto = "--auto" in sys.argv
+    if "--serial" in sys.argv:
+        serial = sys.argv[sys.argv.index("--serial") + 1]
+    App(serial, auto).mainloop()
