@@ -6,7 +6,7 @@ from tkinter import ttk
 from threading import Thread
 
 PKG, EMAIL, PASS, OJO, BTN = "com.buepp", (360,458), (360,637), (631,639), (360,1307)
-FLECHA, OJO_CARD = (197, 118), (332, 266)
+FLECHA, OJO_CARD, CHEVRON = (197, 118), (332, 266), (562, 322)
 CREDS = "/home/pccuentas/buepp_creds.json"
 MONTO = re.compile(r"^[-+]?\s?\$?\s?\d[\d.,]*[.,]\d{2}$")
 FECHA = re.compile(r"^\d{2}/\d{2}$")
@@ -14,31 +14,42 @@ TIPOS = r"(TRANSFERENCIA|EXTRACCI[OÓ]N|DEP[OÓ]SITO|COMPRA|PAGO|D[EÉ]BITO|CR[E
 NOISE = {"ÚLTIMOS MOVIMIENTOS","ULTIMOS MOVIMIENTOS","VER TODOS","SALDO"}
 ACCIONES = {"Transferir","Actividad"}
 
-def adb(s, *a, t=20):
+def adb(s, *a, t=15):
     return subprocess.run(["adb","-s",s,*a], text=True, capture_output=True, timeout=t)
 
 def tap(s, xy): adb(s,"shell","input","tap",str(xy[0]),str(xy[1]))
 def escribir(s, txt): adb(s,"shell","input","text",shlex.quote(txt.replace(" ","%s")))
+def txt(root): return ET.tostring(root, encoding="unicode") if root is not None else ""
 
 def volcar(s):
-    for _ in range(4):
+    for _ in range(3):
         try:
             p = adb(s,"shell","uiautomator","dump","--compressed","/sdcard/ui.xml")
         except subprocess.TimeoutExpired:
             continue
         if "dumped" in (p.stdout+p.stderr).lower():
-            adb(s,"pull","/sdcard/ui.xml","/tmp/ui.xml")
-            try: return ET.parse("/tmp/ui.xml").getroot()
-            except ET.ParseError: return None
-        time.sleep(0.5)
+            q = adb(s,"exec-out","cat","/sdcard/ui.xml")
+            if q.returncode == 0 and q.stdout.strip():
+                try: return ET.fromstring(q.stdout)
+                except ET.ParseError: return None
+        time.sleep(0.3)
     return None
 
-def txt(root): return ET.tostring(root, encoding="unicode") if root is not None else ""
+def esperar_hasta(s, pred, timeout=8):
+    fin = time.time() + timeout
+    while time.time() < fin:
+        root = volcar(s)
+        if root is not None and pred(txt(root)): return root
+        time.sleep(0.25)
+    return None
+
+def esperar(s, *textos, timeout=8):
+    return esperar_hasta(s, lambda t: any(x in t for x in textos), timeout)
 
 def ocultar_teclado(s):
     p = adb(s,"shell","dumpsys","input_method")
     if "mInputShown=true" in p.stdout:
-        adb(s,"shell","input","keyevent","4"); time.sleep(0.9)
+        adb(s,"shell","input","keyevent","4"); time.sleep(0.4)
 
 def boton_activo(root):
     for padre in root.iter():
@@ -48,23 +59,23 @@ def boton_activo(root):
     return False
 
 def login(s, usuario, clave):
-    estado = (adb(s, "get-state", t=8).stdout or "").strip()
+    estado = (adb(s, "get-state", t=6).stdout or "").strip()
     if estado != "device": return "ADB no ve el equipo (%s)." % (estado or "sin respuesta")
     root = volcar(s)
     if root is None: return "sin volcado"
     if root.get("package") != PKG:
         adb(s,"shell","monkey","-p",PKG,"-c","android.intent.category.LAUNCHER","1")
-        time.sleep(5); root = volcar(s)
-    if root is None: return "sin volcado tras abrir"
-    tap(s, EMAIL); time.sleep(0.5); escribir(s, usuario); time.sleep(0.6)
-    tap(s, PASS);  time.sleep(0.5); escribir(s, clave);  time.sleep(0.6)
+        root = esperar(s, "Iniciar sesión", "Hola", timeout=8)
+    if root is None: return "no abrió la app"
+    if "Iniciar sesión" not in txt(root): return "login OK"
+    tap(s, EMAIL); time.sleep(0.25); escribir(s, usuario); time.sleep(0.3)
+    tap(s, PASS);  time.sleep(0.25); escribir(s, clave);  time.sleep(0.3)
     ocultar_teclado(s)
-    root = volcar(s)
+    root = esperar_hasta(s, boton_activo, timeout=4) or volcar(s)
     if root is not None and not boton_activo(root): return "el boton sigue deshabilitado"
-    tap(s, BTN); time.sleep(6)
-    root = volcar(s)
-    if "Iniciar sesión" in txt(root): return "seguimos en el login (clave incorrecta?)"
-    return "login OK"
+    tap(s, BTN)
+    root = esperar_hasta(s, lambda t: "Iniciar sesión" not in t, timeout=12)
+    return "login OK" if root is not None else "no pasó del login (clave incorrecta?)"
 
 def nodos(root):
     out = []
@@ -76,8 +87,8 @@ def nodos(root):
             out.append((y1, x1, x2, y2, t))
     return sorted(out)
 
-def tocar_texto(s, *candidatos):
-    root = volcar(s)
+def tocar_texto(s, *candidatos, root=None):
+    root = root if root is not None else volcar(s)
     if root is None: return False
     for n in root.iter("node"):
         t = ((n.get("text") or "") + "|" + (n.get("content-desc") or "")).lower()
@@ -103,8 +114,8 @@ def es_codigo(t):
 
 def en_detalle(s): return "Detalle de cuenta" in txt(volcar(s))
 
-def abrir_detalle(s):
-    root = volcar(s)
+def abrir_detalle(s, root=None):
+    root = root if root is not None else volcar(s)
     if root is None: return False
     cands = []
     for n in root.iter("node"):
@@ -112,23 +123,19 @@ def abrir_detalle(s):
         m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds",""))
         if not m: continue
         x1,y1,x2,y2 = map(int, m.groups())
-        if 220 < y1 < 400 and x1 > 500:
-            cands.append((x1, x2, y1, y2))
-    for x1,x2,y1,y2 in sorted(cands):
-        tap(s, ((x1+x2)//2, (y1+y2)//2)); time.sleep(2.2)
-        if en_detalle(s): return True
-    tap(s, (562, 322)); time.sleep(2.2)
-    if en_detalle(s): return True
+        if 220 < y1 < 400 and x1 > 500: cands.append(((x1+x2)//2, (y1+y2)//2))
+    cands.append(CHEVRON)
+    for c in cands:
+        tap(s, c)
+        if esperar(s, "Detalle de cuenta", timeout=4) is not None: return True
     obj = next(((x1,y1,x2,y2) for y1,x1,x2,y2,t in nodos(root) if "CA $" in t or "CA$" in t), None)
     if obj:
-        x1,y1,x2,y2 = obj
-        tap(s, ((x1+x2)//2, (y1+y2)//2)); time.sleep(2.2)
-        return en_detalle(s)
+        tap(s, ((obj[0]+obj[2])//2, (obj[1]+obj[3])//2))
+        return esperar(s, "Detalle de cuenta", timeout=4) is not None
     return False
-    
 
-def atras_app(s):
-    root = volcar(s)
+def atras_app(s, root=None):
+    root = root if root is not None else volcar(s)
     if root is not None:
         cands = []
         for n in root.iter("node"):
@@ -138,10 +145,10 @@ def atras_app(s):
             x1,y1,x2,y2 = map(int, m.groups())
             if y1 < 190 and x2 < 320:
                 d = ((n.get("content-desc") or "") + (n.get("text") or "")).lower()
-                cands.append((0 if any(k in d for k in ("atr","back","volver","regres")) else 1, x1,y1,x2,y2))
+                cands.append((0 if any(k in d for k in ("atr","back","volver","regres")) else 1, (x1+x2)//2, (y1+y2)//2))
         if cands:
-            _, x1,y1,x2,y2 = sorted(cands)[0]
-            tap(s, ((x1+x2)//2, (y1+y2)//2)); return True
+            _, cx, cy = sorted(cands)[0]
+            tap(s, (cx, cy)); return True
     tap(s, FLECHA); return False
 
 def parse_home(root):
@@ -164,8 +171,8 @@ def parse_home(root):
     acciones = [(x1,y1,x2,y2,t) for y1,x1,x2,y2,t in ns if t in ACCIONES]
     return nombre, saldo, cuenta, acciones
 
-def destapar(s):
-    root = volcar(s)
+def destapar(s, root=None):
+    root = root if root is not None else volcar(s)
     if root is None: return
     for n in root.iter("node"):
         if n.get("clickable") != "true": continue
@@ -191,7 +198,7 @@ def parse(root):
         k = (t, fecha, nombre)
         if k in vistos: continue
         vistos.add(k)
-        filas.append({"tipo": "Movimiento", "nombre": nombre, "monto": t.strip(), "fecha": fecha})
+        filas.append({"nombre": nombre, "monto": t.strip(), "fecha": fecha})
     return saldo, cuenta, filas
 
 def entrar(s):
@@ -199,29 +206,21 @@ def entrar(s):
     if root is None: return "sin volcado", None, None, []
     t = txt(root)
     if "Iniciar sesión" in t: return "está en el login", None, None, []
-    if "Detalle de cuenta" in t:
-        if "CBU" not in t:
-            atras_app(s); time.sleep(1.8)
-            root = volcar(s)
-            if root is None: return "sin volcado", None, None, []
-            t = txt(root)
-        if "Ver todos" not in t:
-            if not abrir_detalle(s): return "no pude volver al detalle", None, None, []
-            root = volcar(s); t = txt(root)
+    if "Detalle de cuenta" in t and "CBU" not in t:
+        atras_app(s, root); root = esperar(s, "Ver todos", timeout=6)
     elif "CA $" in t or "CA$" in t:
-        if not abrir_detalle(s): return "no pude abrir el detalle", None, None, []
-        root = volcar(s); t = txt(root)
+        if not abrir_detalle(s, root): return "no pude abrir el detalle", None, None, []
+        root = esperar(s, "Ver todos", timeout=6)
     else:
-        tocar_texto(s, "Inicio"); time.sleep(2.2)
-        if not abrir_detalle(s): return "no pude abrir el detalle", None, None, []
-        root = volcar(s); t = txt(root)
-    if "Ver todos" not in t: return "no encontré 'Ver todos'", None, None, []
-    tocar_texto(s, "Ver todos"); time.sleep(2.2)
-    root = volcar(s)
+        tocar_texto(s, "Inicio", root=root); root = esperar(s, "Hola", "CA $", timeout=6)
+        if root is None or not abrir_detalle(s, root): return "no pude abrir el detalle", None, None, []
+        root = esperar(s, "Ver todos", timeout=6)
+    if root is None: return "no llegué al detalle", None, None, []
+    tocar_texto(s, "Ver todos", root=root)
+    root = esperar_hasta(s, lambda x: "MOVIMIENTOS" in x and "CBU" not in x, timeout=8) or volcar(s)
     if root is None: return "sin volcado", None, None, []
     saldo, cuenta, filas = parse(root)
     return "ok", saldo, cuenta, filas
-    
 
 class App(tk.Tk):
     def __init__(self):
@@ -286,8 +285,7 @@ class App(tk.Tk):
         try: return json.load(open(CREDS))
         except Exception: return {}
 
-    def recargar_sel(self):
-        self.sel["values"] = sorted(self.leer_creds().keys())
+    def recargar_sel(self): self.sel["values"] = sorted(self.leer_creds().keys())
 
     def elegir(self, _e=None):
         c = self.leer_creds().get(self.sel.get())
@@ -344,15 +342,14 @@ class App(tk.Tk):
             if "Iniciar sesión" in txt(root):
                 r = login(s,u,p)
                 if r != "login OK": return self.log(r)
-            root = volcar(s)
-            if root is None or "Hola" not in txt(root):
-                tocar_texto(s, "Inicio"); time.sleep(2.2)
                 root = volcar(s)
-            if root is None or "Hola" not in txt(root): return self.log("no estoy en el inicio")
+            if root is None or "Hola" not in txt(root):
+                tocar_texto(s, "Inicio", root=root)
+                root = esperar(s, "Hola", timeout=6)
+            if root is None: return self.log("no estoy en el inicio")
             nombre, saldo, cuenta, acciones = parse_home(root)
             if not saldo and "•" in txt(root):
-                destapar(s); time.sleep(1.5)
-                root = volcar(s)
+                destapar(s, root); root = esperar(s, "CA $", timeout=4) or volcar(s)
                 if root is not None: nombre, saldo, cuenta, acciones = parse_home(root)
             self.after(0, self._pintar_home, nombre, saldo, cuenta)
             self.after(0, self.chips, acciones, s)
