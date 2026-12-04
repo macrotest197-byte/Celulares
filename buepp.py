@@ -6,17 +6,16 @@ from tkinter import ttk
 from threading import Thread
 
 PKG, EMAIL, PASS, OJO, BTN = "com.buepp", (360,458), (360,637), (631,639), (360,1307)
+FLECHA = (40, 100)
 AMT = re.compile(r"^[-+]?\s?\$?\s?\d{1,3}(?:[.,]\d{3})*[.,]\d{2}$")
 BAL = re.compile(r"^\$\s?\d{1,3}(?:\.\d{3})*,\d{2}$")
 FECHA = re.compile(r"^\d{2}/\d{2}$")
-RUIDO = {"Hola", "Notificaciones", "Inicio", "Promociones", "Cuentas", "Ver más", "Todas las"}
 
 def adb(s, *a, t=20):
     return subprocess.run(["adb","-s",s,*a], text=True, capture_output=True, timeout=t)
 
 def tap(s, xy): adb(s,"shell","input","tap",str(xy[0]),str(xy[1]))
 def escribir(s, txt): adb(s,"shell","input","text",shlex.quote(txt.replace(" ","%s")))
-def atras(s): adb(s,"shell","input","keyevent","4")
 
 def volcar(s):
     for _ in range(4):
@@ -34,7 +33,7 @@ def volcar(s):
 def ocultar_teclado(s):
     p = adb(s,"shell","dumpsys","input_method")
     if "mInputShown=true" in p.stdout:
-        atras(s); time.sleep(0.9)
+        adb(s,"shell","input","keyevent","4"); time.sleep(0.9)
 
 def boton_activo(root):
     for padre in root.iter():
@@ -101,6 +100,25 @@ def tocar_tarjeta(s, root):
             tap(s, (x2-45, (y1+y2)//2)); return True
     return False
 
+def atras_app(s):
+    root = volcar(s)
+    if root is not None:
+        cands = []
+        for n in root.iter("node"):
+            if n.get("clickable") != "true": continue
+            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds",""))
+            if not m: continue
+            x1,y1,x2,y2 = map(int, m.groups())
+            if y1 < 210 and x2 < 230:
+                d = ((n.get("content-desc") or "") + (n.get("text") or "")).lower()
+                peso = 0 if any(k in d for k in ("atr","back","volver","regres","flecha")) else 1
+                cands.append((peso, x1, y1, x2, y2))
+        if cands:
+            _, x1, y1, x2, y2 = sorted(cands)[0]
+            tap(s, ((x1+x2)//2, (y1+y2)//2)); return True
+    tap(s, FLECHA)
+    return False
+
 def parse(root):
     ns = nodos(root)
     saldo = next((t for _,_,_,_,t in ns if BAL.match(t)), None)
@@ -117,6 +135,10 @@ def entrar(s):
     if root is None: return "sin volcado", None, []
     if not tocar_tarjeta(s, root): return "no encontré la tarjeta de saldo", None, []
     time.sleep(2.2)
+    root = volcar(s)
+    if root is None: return "sin volcado", None, []
+    if "Detalle de cuenta" not in ET.tostring(root, encoding="unicode"):
+        return "no entré al detalle", None, []
     if not tocar_texto(s, "Ver todos"): return "no encontré 'Ver todos'", None, []
     time.sleep(2.2)
     root = volcar(s)
@@ -125,14 +147,21 @@ def entrar(s):
     return "ok", saldo, filas
 
 def refrescar(s):
-    atras(s); time.sleep(1.6)
+    atras_app(s); time.sleep(1.7)
     root = volcar(s)
     if root is None: return "sin volcado"
-    if "Ver todos" not in ET.tostring(root, encoding="unicode"):
+    txt = ET.tostring(root, encoding="unicode")
+    if root.get("package") != PKG:
+        adb(s,"shell","monkey","-p",PKG,"-c","android.intent.category.LAUNCHER","1"); time.sleep(4)
+        r, _, _ = entrar(s)
+        return "reentré: " + r
+    if "Ver todos" not in txt:
         return "no volví a la pantalla de detalle"
     tocar_texto(s, "Ver todos"); time.sleep(2.0)
     root = volcar(s)
     if root is None: return "sin volcado"
+    if "CBU" in ET.tostring(root, encoding="unicode"):
+        return "sigo en el detalle, no abrió la lista"
     return "ok"
 
 class App(tk.Tk):
@@ -199,7 +228,7 @@ class App(tk.Tk):
         s = self.s.get()
         def tarea():
             r = refrescar(s)
-            if r != "ok":
+            if not r.startswith(("ok", "reentré: ok")):
                 self.log(r); return
             root = volcar(s)
             if root is None: return
@@ -215,7 +244,7 @@ class App(tk.Tk):
         def bucle():
             while self.vigilando:
                 try:
-                    if refrescar(s) == "ok":
+                    if refrescar(s).startswith("ok"):
                         root = volcar(s)
                         if root is not None:
                             saldo, filas = parse(root)
@@ -229,7 +258,7 @@ class App(tk.Tk):
 
     def vol(self):
         s = self.s.get()
-        self.correr(lambda: (atras(s), time.sleep(0.8), atras(s)))
+        self.correr(lambda: (atras_app(s), time.sleep(0.9), atras_app(s)))
 
     def guardar(self):
         ruta = "/home/pccuentas/movs"
