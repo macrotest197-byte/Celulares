@@ -312,7 +312,7 @@ class App(tk.Tk):
         if not serial: return self.log("falta el serial")
         d = self.leer_creds()
         d[serial] = {"user": self.u.get(), "pass": self.p.get()}
-        json.dump(d, open(CREDS,"w"), indent=1); os.chmod(CREDS, 0o600)
+        json.dump(d, open(CREDS,"w"), indent=1); os.chmod(CREDS, 0o640)
         self.recargar_sel(); self.log("datos guardados para " + serial)
 
     def chips(self, acciones, s):
