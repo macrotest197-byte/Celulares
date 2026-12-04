@@ -6,9 +6,8 @@ from tkinter import ttk
 from threading import Thread
 
 PKG, EMAIL, PASS, OJO, BTN = "com.buepp", (360,458), (360,637), (631,639), (360,1307)
-FLECHA = (40, 100)
-AMT = re.compile(r"^[-+]?\s?\$?\s?\d{1,3}(?:[.,]\d{3})*[.,]\d{2}$")
-BAL = re.compile(r"^\$\s?\d{1,3}(?:\.\d{3})*,\d{2}$")
+FLECHA = (197, 118)
+MONTO = re.compile(r"^[-+]?\s?\$?\s?\d[\d.,]*[.,]\d{2}$")
 FECHA = re.compile(r"^\d{2}/\d{2}$")
 
 def adb(s, *a, t=20):
@@ -30,6 +29,8 @@ def volcar(s):
         time.sleep(0.5)
     return None
 
+def txt(root): return ET.tostring(root, encoding="unicode") if root is not None else ""
+
 def ocultar_teclado(s):
     p = adb(s,"shell","dumpsys","input_method")
     if "mInputShown=true" in p.stdout:
@@ -45,7 +46,7 @@ def boton_activo(root):
 def login(s, usuario, clave):
     estado = (adb(s, "get-state", t=8).stdout or "").strip()
     if estado != "device":
-        return "ADB no ve el equipo (%s). Desbloquealo y aceptá el aviso RSA." % (estado or "sin respuesta")
+        return "ADB no ve el equipo (%s)." % (estado or "sin respuesta")
     root = volcar(s)
     if root is None: return "sin volcado"
     if root.get("package") != PKG:
@@ -57,12 +58,10 @@ def login(s, usuario, clave):
     ocultar_teclado(s)
     root = volcar(s)
     if root is not None and not boton_activo(root):
-        return "el boton sigue deshabilitado: los campos no se llenaron"
+        return "el boton sigue deshabilitado"
     tap(s, BTN); time.sleep(6)
     root = volcar(s)
-    if root is None: return "sin volcado final"
-    if "Iniciar sesión" in ET.tostring(root, encoding="unicode"):
-        return "seguimos en el login (clave incorrecta?)"
+    if "Iniciar sesión" in txt(root): return "seguimos en el login (clave incorrecta?)"
     return "login OK"
 
 def nodos(root):
@@ -87,18 +86,19 @@ def tocar_texto(s, *candidatos):
                 tap(s, ((x1+x2)//2, (y1+y2)//2)); return True
     return False
 
-def tocar_tarjeta(s, root):
-    obj = next(((x1,y1,x2,y2) for y1,x1,x2,y2,t in nodos(root) if BAL.match(t)), None)
+def en_detalle(s):
+    return "Detalle de cuenta" in txt(volcar(s))
+
+def abrir_detalle(s):
+    root = volcar(s)
+    if root is None: return False
+    obj = next(((x1,y1,x2,y2) for y1,x1,x2,y2,t in nodos(root) if "CA $" in t or "CA$" in t), None)
     if not obj: return False
-    cx, cy = (obj[0]+obj[2])//2, (obj[1]+obj[3])//2
-    for n in root.iter("node"):
-        if n.get("clickable") != "true": continue
-        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds",""))
-        if not m: continue
-        x1,y1,x2,y2 = map(int, m.groups())
-        if x1 <= cx <= x2 and y1 <= cy <= y2:
-            tap(s, (x2-45, (y1+y2)//2)); return True
-    return False
+    x1,y1,x2,y2 = obj
+    tap(s, ((x1+x2)//2, (y1+y2)//2)); time.sleep(2.2)
+    if en_detalle(s): return True
+    tap(s, (650, (y1+y2)//2 - 12)); time.sleep(2.2)
+    return en_detalle(s)
 
 def atras_app(s):
     root = volcar(s)
@@ -109,36 +109,35 @@ def atras_app(s):
             m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds",""))
             if not m: continue
             x1,y1,x2,y2 = map(int, m.groups())
-            if y1 < 210 and x2 < 230:
+            if y1 < 190 and x2 < 320:
                 d = ((n.get("content-desc") or "") + (n.get("text") or "")).lower()
-                peso = 0 if any(k in d for k in ("atr","back","volver","regres","flecha")) else 1
-                cands.append((peso, x1, y1, x2, y2))
+                cands.append((0 if any(k in d for k in ("atr","back","volver","regres")) else 1, x1,y1,x2,y2))
         if cands:
-            _, x1, y1, x2, y2 = sorted(cands)[0]
+            _, x1,y1,x2,y2 = sorted(cands)[0]
             tap(s, ((x1+x2)//2, (y1+y2)//2)); return True
     tap(s, FLECHA)
     return False
 
 def parse(root):
     ns = nodos(root)
-    saldo = next((t for _,_,_,_,t in ns if BAL.match(t)), None)
-    filas = []
+    saldo = next((t for y,_,_,_,t in ns if y < 400 and MONTO.match(t)), None)
+    filas, vistos = [], set()
     for y,x1,x2,y2,t in ns:
-        if y < 380 or not AMT.match(t): continue
-        desc = " ".join(tt for yy,_,_,_,tt in ns if abs(yy-y) < 150 and _ < 420)
-        fecha = next((tt for yy,_,_,_,tt in ns if abs(yy-y) < 150 and FECHA.match(tt)), "")
-        filas.append((t, desc[:80], fecha))
+        if y < 420 or not MONTO.match(t): continue
+        desc = " ".join(tt for yy,xx,_,_,tt in ns if abs(yy-y) < 150 and xx < 420)
+        fecha = next((tt for yy,_,_,_,tt in ns if abs(yy-y) < 130 and FECHA.match(tt)), "")
+        k = (t, desc, fecha)
+        if k in vistos: continue
+        vistos.add(k); filas.append(k)
     return saldo, filas
 
 def entrar(s):
     root = volcar(s)
     if root is None: return "sin volcado", None, []
-    if not tocar_tarjeta(s, root): return "no encontré la tarjeta de saldo", None, []
-    time.sleep(2.2)
-    root = volcar(s)
-    if root is None: return "sin volcado", None, []
-    if "Detalle de cuenta" not in ET.tostring(root, encoding="unicode"):
-        return "no entré al detalle", None, []
+    if "Iniciar sesión" in txt(root): return "está en el login, tocá Ingresar primero", None, []
+    if "CA $" not in txt(root) and "CA$" not in txt(root):
+        tocar_texto(s, "Inicio"); time.sleep(2)
+    if not abrir_detalle(s): return "no pude abrir el detalle de cuenta", None, []
     if not tocar_texto(s, "Ver todos"): return "no encontré 'Ver todos'", None, []
     time.sleep(2.2)
     root = volcar(s)
@@ -150,23 +149,19 @@ def refrescar(s):
     atras_app(s); time.sleep(1.7)
     root = volcar(s)
     if root is None: return "sin volcado"
-    txt = ET.tostring(root, encoding="unicode")
-    if root.get("package") != PKG:
+    if root.get("package") != PKG or "Ver todos" not in txt(root):
         adb(s,"shell","monkey","-p",PKG,"-c","android.intent.category.LAUNCHER","1"); time.sleep(4)
         r, _, _ = entrar(s)
         return "reentré: " + r
-    if "Ver todos" not in txt:
-        return "no volví a la pantalla de detalle"
-    tocar_texto(s, "Ver todos"); time.sleep(2.0)
+    tocar_texto(s, "Ver todos"); time.sleep(2.2)
     root = volcar(s)
     if root is None: return "sin volcado"
-    if "CBU" in ET.tostring(root, encoding="unicode"):
-        return "sigo en el detalle, no abrió la lista"
+    if "CBU" in txt(root): return "no abrió la lista"
     return "ok"
 
 class App(tk.Tk):
     def __init__(self):
-        super().__init__(); self.title("Buepp ciego"); self.geometry("620x720")
+        super().__init__(); self.title("Buepp ciego"); self.geometry("640x740")
         self.ocupado = False; self.vigilando = False; self.vistos = set()
         f = ttk.Frame(self, padding=10); f.pack(fill="x")
         ttk.Label(f, text="Serial").grid(row=0, column=0, sticky="w")
@@ -180,9 +175,8 @@ class App(tk.Tk):
         ttk.Button(b, text="Ver movimientos", command=self.ver_mov).pack(side="left", padx=4)
         ttk.Button(b, text="Actualizar", command=self.act).pack(side="left", padx=4)
         self.vig = ttk.Button(b, text="Vigilar", command=self.vigilar); self.vig.pack(side="left", padx=4)
-        ttk.Button(b, text="Volver", command=self.vol).pack(side="left", padx=4)
         ttk.Button(b, text="Guardar", command=self.guardar).pack(side="left", padx=4)
-        self.out = tk.Text(self, wrap="word", height=26)
+        self.out = tk.Text(self, wrap="word", height=28)
         self.out.pack(fill="both", expand=True, padx=10, pady=10)
         self.out.tag_configure("monto", foreground="#0a7")
         self.out.tag_configure("nuevo", foreground="#e11", font=("Sans", 9, "bold"))
@@ -193,8 +187,7 @@ class App(tk.Tk):
     def limpiar(self): self.out.delete("1.0","end")
 
     def correr(self, fn):
-        if self.ocupado:
-            self.log("(ocupado, espera)"); return
+        if self.ocupado: self.log("(ocupado, espera)"); return
         self.ocupado = True
         def trabajo():
             try: fn()
@@ -208,7 +201,7 @@ class App(tk.Tk):
             clave = "%s|%s|%s" % (monto, desc, fecha)
             nuevo = marcar and clave not in self.vistos
             self.vistos.add(clave)
-            self.after(0, self._fila, "%s  |  %s  |  %s%s" % (monto, desc, fecha, "  << NUEVO" if nuevo else ""),
+            self.after(0, self._fila, "%s | %s | %s%s" % (monto, desc, fecha, "  << NUEVO" if nuevo else ""),
                        "nuevo" if nuevo else "")
 
     def ing(self):
@@ -216,8 +209,7 @@ class App(tk.Tk):
         self.correr(lambda: self.log(login(s,u,p)))
 
     def ver_mov(self):
-        s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar()
-        self.vistos = set()
+        s,u,p = self.s.get(), self.u.get(), self.p.get(); self.limpiar(); self.vistos = set()
         def tarea():
             r, saldo, filas = entrar(s)
             self.log(r)
@@ -228,8 +220,8 @@ class App(tk.Tk):
         s = self.s.get()
         def tarea():
             r = refrescar(s)
-            if not r.startswith(("ok", "reentré: ok")):
-                self.log(r); return
+            self.log(r)
+            if "ok" not in r: return
             root = volcar(s)
             if root is None: return
             saldo, filas = parse(root)
@@ -244,7 +236,7 @@ class App(tk.Tk):
         def bucle():
             while self.vigilando:
                 try:
-                    if refrescar(s).startswith("ok"):
+                    if refrescar(s) == "ok":
                         root = volcar(s)
                         if root is not None:
                             saldo, filas = parse(root)
@@ -256,13 +248,8 @@ class App(tk.Tk):
                     time.sleep(1)
         Thread(target=bucle, daemon=True).start()
 
-    def vol(self):
-        s = self.s.get()
-        self.correr(lambda: (atras_app(s), time.sleep(0.9), atras_app(s)))
-
     def guardar(self):
-        ruta = "/home/pccuentas/movs"
-        os.makedirs(ruta, exist_ok=True)
+        ruta = "/home/pccuentas/movs"; os.makedirs(ruta, exist_ok=True)
         nom = "%s/%s-%s.txt" % (ruta, self.s.get(), datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
         open(nom, "w").write(self.out.get("1.0", "end"))
         self.log("guardado en " + nom)
