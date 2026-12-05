@@ -337,7 +337,7 @@ class PhonePanel:
                 if stop_event.is_set(): break
                 cmds = [["scrcpy", "--serial", transport, "--window-title", f"Celulares · {alias}"]]
                 if self.saved.get(serial, {}).get("auto_app") == "buepp":
-                    cmds.append(["python3", BUEPP, "--serial", transport, "--clave", serial, "--auto"])
+                    cmds.append(["python3", BUEPP, "--serial", transport, "--clave", serial, "--titulo", alias, "--auto"])
                     etiqueta = "Video + Buepp"
                 else:
                     etiqueta = "Wi‑Fi" if ":" in transport else "USB"
