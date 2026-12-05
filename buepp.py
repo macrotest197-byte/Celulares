@@ -143,11 +143,11 @@ def abrir_detalle(s, root=None):
     cands.append(CHEVRON)
     for c in cands:
         tap(s, c)
-        if esperar(s, "Detalle de cuenta", timeout=4) is not None: return True
+        if esperar(s, "Detalle de cuenta", timeout=2.5) is not None: return True
     obj = next(((x1,y1,x2,y2) for y1,x1,x2,y2,t in nodos(root) if "CA $" in t or "CA$" in t), None)
     if obj:
         tap(s, ((obj[0]+obj[2])//2, (obj[1]+obj[3])//2))
-        return esperar(s, "Detalle de cuenta", timeout=4) is not None
+        return esperar(s, "Detalle de cuenta", timeout=2.5) is not None
     return False
 
 def atras_app(s, root=None):
@@ -247,14 +247,7 @@ def entrar(s):
         if root is None or not abrir_detalle(s, root): return "no pude abrir el detalle", None, None, []
         root = esperar(s, "Ver todos", timeout=6)
     if root is None: return "no llegué al detalle", None, None, []
-tocar_texto(s, "Ver todos", root=root)
-    root = esperar_hasta(s, lambda r: "MOVIMIENTOS" in txt(r) and "CBU" not in txt(r), timeout=8) or volcar(s)
-    if root is None: return "sin volcado", None, None, []
-    saldo, cuenta, filas = parse(root)
-    vistas = set((f["monto"], f["fecha"], f["nombre"]) for f in filas)
-    filas = recolectar(s, filas, vistas)
-    return "ok", saldo, cuenta, filas
-tocar_texto(s, "Ver todos", root=root)
+    tocar_texto(s, "Ver todos", root=root)
     root = esperar_hasta(s, lambda r: "MOVIMIENTOS" in txt(r) and "CBU" not in txt(r), timeout=5) or volcar(s)
     if root is None: return "sin volcado", None, None, []
     saldo, cuenta, filas = parse(root)
