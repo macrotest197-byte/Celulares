@@ -199,13 +199,13 @@ def destapar(s, root=None):
             tap(s, ((x1+x2)//2, (y1+y2)//2)); return
     tap(s, OJO_CARD)
 
-def parse(root):
+def parse(root, ymin=420):
     ns = nodos(root)
     saldo = next((t for y,_,_,_,t in ns if y < 400 and MONTO.match(t)), None)
     cuenta = next((t for _,_,_,_,t in ns if "CA $" in t), None)
     filas, vistos = [], set()
     for y,x1,x2,y2,t in ns:
-        if y < 420 or not MONTO.match(t) or x1 < 400: continue
+        if y < ymin or not MONTO.match(t) or x1 < 400: continue
         banda = [(yy,xx,tt) for yy,xx,_,_,tt in ns if abs(yy-y) < 150]
         nombres = [tt for yy,xx,tt in banda if xx < 400 and tt.upper() not in NOISE
                    and not es_codigo(tt) and es_nombre(tt)]
@@ -216,6 +216,23 @@ def parse(root):
         vistos.add(k)
         filas.append({"nombre": nombre, "monto": t.strip(), "fecha": fecha})
     return saldo, cuenta, filas
+
+def recolectar(s, filas, vistos, paginas=20):
+    for _ in range(paginas):
+        root = volcar(s)
+        if root is None: break
+        if "Estos son" in txt(root): break
+        adb(s,"shell","input","swipe","360","1250","360","560","300")
+        time.sleep(1.0)
+        root = volcar(s)
+        if root is None: break
+        _, _, nuevas = parse(root, ymin=200)
+        for f in nuevas:
+            k = (f["monto"], f["fecha"], f["nombre"])
+            if k in vistos: continue
+            vistos.add(k); filas.append(f)
+        if "Estos son" in txt(root): break
+    return filas
 
 def entrar(s):
     root = volcar(s)
@@ -232,10 +249,12 @@ def entrar(s):
         if root is None or not abrir_detalle(s, root): return "no pude abrir el detalle", None, None, []
         root = esperar(s, "Ver todos", timeout=6)
     if root is None: return "no llegué al detalle", None, None, []
-    tocar_texto(s, "Ver todos", root=root)
+tocar_texto(s, "Ver todos", root=root)
     root = esperar_hasta(s, lambda r: "MOVIMIENTOS" in txt(r) and "CBU" not in txt(r), timeout=8) or volcar(s)
     if root is None: return "sin volcado", None, None, []
     saldo, cuenta, filas = parse(root)
+    vistas = set((f["monto"], f["fecha"], f["nombre"]) for f in filas)
+    filas = recolectar(s, filas, vistas)
     return "ok", saldo, cuenta, filas
 
 class App(tk.Tk):
