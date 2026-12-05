@@ -217,21 +217,19 @@ def parse(root, ymin=420):
         filas.append({"nombre": nombre, "monto": t.strip(), "fecha": fecha})
     return saldo, cuenta, filas
 
-def recolectar(s, filas, vistos, paginas=20):
+def recolectar(s, filas, vistos, root=None, paginas=25):
     for _ in range(paginas):
-        root = volcar(s)
         if root is None: break
         if "Estos son" in txt(root): break
-        adb(s,"shell","input","swipe","360","1250","360","560","300")
-        time.sleep(1.0)
+        adb(s,"shell","input","swipe","360","1400","360","420","220")
+        time.sleep(0.55)
         root = volcar(s)
         if root is None: break
-        _, _, nuevas = parse(root, ymin=200)
+        _, _, nuevas = parse(root, ymin=180)
         for f in nuevas:
             k = (f["monto"], f["fecha"], f["nombre"])
             if k in vistos: continue
             vistos.add(k); filas.append(f)
-        if "Estos son" in txt(root): break
     return filas
 
 def entrar(s):
@@ -255,6 +253,13 @@ tocar_texto(s, "Ver todos", root=root)
     saldo, cuenta, filas = parse(root)
     vistas = set((f["monto"], f["fecha"], f["nombre"]) for f in filas)
     filas = recolectar(s, filas, vistas)
+    return "ok", saldo, cuenta, filas
+tocar_texto(s, "Ver todos", root=root)
+    root = esperar_hasta(s, lambda r: "MOVIMIENTOS" in txt(r) and "CBU" not in txt(r), timeout=5) or volcar(s)
+    if root is None: return "sin volcado", None, None, []
+    saldo, cuenta, filas = parse(root)
+    vistas = set((f["monto"], f["fecha"], f["nombre"]) for f in filas)
+    filas = recolectar(s, filas, vistas, root)
     return "ok", saldo, cuenta, filas
 
 class App(tk.Tk):
