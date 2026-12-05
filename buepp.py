@@ -24,6 +24,8 @@ def tap(s, xy): adb(s,"shell","input","tap",str(xy[0]),str(xy[1]))
 def escribir(s, txt): adb(s,"shell","input","text",shlex.quote(txt.replace(" ","%s")))
 def txt(root): return ET.tostring(root, encoding="unicode") if root is not None else ""
 
+RUTA_DEV = "/sdcard/ui-%d.xml" % os.getpid()
+
 def endpoint_de(serial):
     try:
         out = subprocess.run(["adb","devices"], text=True, capture_output=True, timeout=10).stdout
@@ -42,11 +44,11 @@ def endpoint_de(serial):
 def volcar(s):
     for _ in range(3):
         try:
-            p = adb(s,"shell","uiautomator","dump","--compressed","/sdcard/ui.xml")
+            p = adb(s,"shell","uiautomator","dump","--compressed",RUTA_DEV)
         except subprocess.TimeoutExpired:
             continue
         if "dumped" in (p.stdout+p.stderr).lower():
-            q = adb(s,"exec-out","cat","/sdcard/ui.xml")
+            q = adb(s,"exec-out","cat",RUTA_DEV)
             if q.returncode == 0 and q.stdout.strip():
                 try: return ET.fromstring(q.stdout)
                 except ET.ParseError: return None
@@ -256,8 +258,8 @@ def entrar(s):
     return "ok", saldo, cuenta, filas
 
 class App(tk.Tk):
-    def __init__(self, serial="", auto=False, clave_fija=""):
-        super().__init__(); self.title("Buepp"); self.geometry("680x780")
+    def __init__(self, serial="", auto=False, clave_fija="", titulo=""):
+        super().__init__(); self.title("Buepp · " + (titulo or clave_fija or serial)); self.geometry("680x780")
         self.ocupado = False; self.vistos = set(); self.serial = serial
         self.clave_fija = clave_fija
         self.crudo = tk.BooleanVar(master=self, value=False)
@@ -423,10 +425,12 @@ class App(tk.Tk):
         self.correr(lambda: atras_app(s))
 
 if __name__ == "__main__":
-    serial = clave = ""
+    serial = clave = titulo = ""
     auto = "--auto" in sys.argv
     if "--serial" in sys.argv:
         serial = sys.argv[sys.argv.index("--serial") + 1]
     if "--clave" in sys.argv:
         clave = sys.argv[sys.argv.index("--clave") + 1]
-    App(serial, auto, clave).mainloop()
+    if "--titulo" in sys.argv:
+        titulo = sys.argv[sys.argv.index("--titulo") + 1]
+    App(serial, auto, clave, titulo).mainloop()
