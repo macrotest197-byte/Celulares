@@ -325,7 +325,7 @@ class PhonePanel:
     def _projection_worker(self, serial, stop_event):
         alias = self.saved.get(serial, {}).get("alias") or serial
         env = os.environ.copy(); env["ADB_SERVER_SOCKET"] = ADB_SOCKET
-        proc = None
+        procs = []
         try:
             while not stop_event.is_set():
                 try: transport = self._transport_for(serial)
@@ -335,14 +335,16 @@ class PhonePanel:
                     stop_event.wait(3)
                     continue
                 if stop_event.is_set(): break
+                cmds = [["scrcpy", "--serial", transport, "--window-title", f"Celulares · {alias}"]]
                 if self.saved.get(serial, {}).get("auto_app") == "buepp":
-                    cmd = ["python3", BUEPP, "--serial", transport, "--clave", serial, "--auto"]
-                    etiqueta = "Buepp"
+                    cmds.append(["python3", BUEPP, "--serial", transport, "--clave", serial, "--auto"])
+                    etiqueta = "Video + Buepp"
                 else:
-                    cmd = ["scrcpy", "--serial", transport, "--window-title", f"Celulares · {alias}"]
                     etiqueta = "Wi‑Fi" if ":" in transport else "USB"
+                procs = []
                 try:
-                    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    for c in cmds:
+                        procs.append(subprocess.Popen(c, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
                 except FileNotFoundError:
                     self.projection_states[serial] = "Error: falta el lanzador"
                     stop_event.set()
@@ -351,40 +353,49 @@ class PhonePanel:
                     self.projection_states[serial] = f"Error: {e}"
                     stop_event.set()
                     break
-                self.scrcpy_procs[serial] = proc
+                self.scrcpy_procs[serial] = procs
                 self.projection_states[serial] = f"Activa · {etiqueta}"
-                while not stop_event.is_set() and proc.poll() is None:
+                while not stop_event.is_set() and all(p.poll() is None for p in procs):
                     if stop_event.wait(3): break
                     try: state = run(["adb", "-s", transport, "get-state"], timeout=6)
                     except Exception: state = None
                     if not state or state.returncode != 0 or (state.stdout or "").strip() != "device":
                         self.projection_states[serial] = "Reconectando"
-                        try: proc.terminate()
-                        except OSError: pass
                         break
-                if proc.poll() is None:
-                    try: proc.terminate(); proc.wait(timeout=3)
-                    except Exception:
-                        try: proc.kill()
+                for p in procs:
+                    if p.poll() is None:
+                        try: p.terminate()
                         except OSError: pass
-                if self.scrcpy_procs.get(serial) is proc: self.scrcpy_procs.pop(serial, None)
+                if self.scrcpy_procs.get(serial) is procs: self.scrcpy_procs.pop(serial, None)
                 if not stop_event.is_set():
                     self.projection_states[serial] = "Reconectando"
                     stop_event.wait(2)
         finally:
-            proc = self.scrcpy_procs.get(serial)
-            if proc and proc.poll() is None:
-                try: proc.terminate(); proc.wait(timeout=3)
-                except Exception:
-                    try: proc.kill()
-                    except OSError: pass
-            if self.scrcpy_procs.get(serial) is proc: self.scrcpy_procs.pop(serial, None)
+            for p in (self.scrcpy_procs.get(serial) or []):
+                if p.poll() is None:
+                    try: p.terminate(); p.wait(timeout=3)
+                    except Exception:
+                        try: p.kill()
+                        except OSError: pass
+            self.scrcpy_procs.pop(serial, None)
             stop_event.set()
             if self.projection_events.get(serial) is stop_event:
                 self.projection_events.pop(serial, None)
                 self.projection_threads.pop(serial, None)
-                if self.projection_states.get(serial) not in ("Error: falta scrcpy",) and not str(self.projection_states.get(serial, "")).startswith("Error:"):
+                if not str(self.projection_states.get(serial, "")).startswith("Error:"):
                     self.projection_states[serial] = "No"
+
+    def _stop_projection(self, serial, render=True):
+        event = self.projection_events.get(serial)
+        if event: event.set()
+        for p in (self.scrcpy_procs.get(serial) or []):
+            if p.poll() is None:
+                try: p.terminate()
+                except OSError: pass
+        self.projection_states[serial] = "No"
+        if render:
+            self.status.configure(text=f"Proyección detenida en esta sesión: {serial}")
+            self._render()
 
     def delete_device(self):
         if not self.is_admin: return
@@ -510,17 +521,6 @@ class PhonePanel:
         else:
             messagebox.showinfo("Sin proyección local", "No tengo registrada una ventana iniciada desde esta sesión. Cerrá su ventana normalmente.")
 
-    def _stop_projection(self, serial, render=True):
-        event = self.projection_events.get(serial)
-        if event: event.set()
-        proc = self.scrcpy_procs.get(serial)
-        if proc and proc.poll() is None:
-            try: proc.terminate()
-            except OSError: pass
-        self.projection_states[serial] = "No"
-        if render:
-            self.status.configure(text=f"Proyección detenida en esta sesión: {serial}")
-            self._render()
 
     def _enforce_projection_access(self):
         if self.is_admin: return
