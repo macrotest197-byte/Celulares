@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-# guardian.py - vigia de pantallas de bloqueo.
-# Lee la pantalla de bloqueo por accesibilidad (atraviesa FLAG_SECURE) y
-# permite teclear el PIN o dibujar el patron para desbloquear.
+# guardian.py - vigia de bloqueos: keyguard del telefono y claves de apps.
+# Lee por accesibilidad (atraviesa FLAG_SECURE) y acciona con input.
 import json, os, re, shlex, sqlite3, subprocess, sys, time
 import xml.etree.ElementTree as ET
 import tkinter as tk
@@ -14,6 +13,23 @@ CLAVES = BASE + "/bloqueos.json"
 RUTA_DEV = "/sdcard/ui-%d.xml" % os.getpid()
 SONDA = 3.0
 REFRESCO_DUMP = 4.0
+
+# apps con pantalla de clave propia. "pkg" es prefijo de paquete.
+APPS = {
+    "mp": {"pkg": "com.mercadopago", "nombre": "Mercado Pago",
+           "marca": ("ingresá tu clave", "ingresa tu clave", "clave de seguridad",
+                     "olvidé mi clave", "olvide mi clave", "tu clave", "clave de 6",
+                     "clave de 4")},
+    "brubank": {"pkg": "com.brubank", "nombre": "Brubank",
+                "marca": ("ingresá tu pin", "ingresa tu pin", "tu pin", "pin de seguridad",
+                          "código de seguridad", "codigo de seguridad", "olvidaste tu pin")},
+    "astropay": {"pkg": "com.astropay", "nombre": "AstroPay",
+                 "marca": ("ingresa tu pin", "ingresá tu pin", "tu pin", "pin de seguridad",
+                           "contraseña", "password", "clave de acceso")},
+}
+CLAVE_USAR = ("usar clave", "usar pin", "otra opción", "otra opcion",
+              "ingresar clave", "ingresar pin", "usar contraseña")
+CLAVE_CONFIRMAR = ("confirmar", "aceptar", "continuar", "ingresar", "listo", "check")
 
 # ---------------------------------------------------------------- adb
 
@@ -70,6 +86,13 @@ def pantalla(s):
     m = re.search(r"(\d+)x(\d+)", (adb_seg(s, "shell", "wm", "size").stdout or ""))
     return (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
 
+def alto(root):
+    for n in root.iter("node"):
+        m = re.match(r"\[\d+,\d+\]\[\d+,(\d+)\]", n.get("bounds", ""))
+        if m:
+            return int(m.group(1))
+    return 2400
+
 def tap(s, xy):
     adb_seg(s, "shell", "input", "tap", str(xy[0]), str(xy[1]))
 
@@ -108,6 +131,17 @@ def nodos(root):
 
 def centro(n):
     return ((n["x1"] + n["x2"]) // 2, (n["y1"] + n["y2"]) // 2)
+
+def foco(s):
+    o = adb_seg(s, "shell", "dumpsys window | grep -m1 mCurrentFocus").stdout or ""
+    m = re.search(r"([a-zA-Z0-9_.]+)/", o)
+    return m.group(1) if m else ""
+
+def app_por_paquete(paquete):
+    for k, a in APPS.items():
+        if (paquete or "").startswith(a["pkg"]):
+            return k
+    return None
 
 def estado(s):
     """(clase, detalle). clase: libre | apagado | tapado | bloqueado | sin-adb"""
@@ -173,7 +207,7 @@ def leer_texto(root):
         lineas.append("%s %s%s  %s" % (marca, n["cls"].split(".")[-1], rid, etiqueta))
     return "\n".join(lineas) or "(árbol vacío)"
 
-# ---------------------------------------------------------------- acciones
+# ---------------------------------------------------------------- patron
 
 def geo_patron(s, bounds):
     if bounds:
@@ -238,6 +272,87 @@ def borrar_digitos(s, n=1):
     tecla(s, *(["67"] * n))
     return "borrados %d" % n
 
+# ---------------------------------------------------------------- apps
+
+def botones_digito(root):
+    d = {}
+    if root is None:
+        return d
+    piso = alto(root) * 0.3
+    for n in nodos(root):
+        et = (n["txt"] or n["desc"]).strip()
+        if len(et) == 1 and et.isdigit() and et not in d and n["y1"] > piso:
+            d[et] = centro(n)
+    return d
+
+def es_bloqueo_app(root, paquete):
+    app = app_por_paquete(paquete)
+    if not app:
+        return None
+    t = txt(root).lower()
+    if any(k in t for k in APPS[app]["marca"]):
+        return app
+    if len(botones_digito(root)) >= 6 and any(k in t for k in ("clave", "pin", "contraseña", "password")):
+        return app
+    return None
+
+def usar_clave(s, root):
+    for n in nodos(root):
+        d = (n["txt"] + " " + n["desc"]).lower()
+        if any(k in d for k in CLAVE_USAR):
+            tap(s, centro(n))
+            time.sleep(0.7)
+            return True
+    return False
+
+def confirmar(s, root):
+    for n in nodos(root):
+        d = (n["txt"] + " " + n["desc"]).lower()
+        if any(k in d for k in CLAVE_CONFIRMAR):
+            tap(s, centro(n))
+            return True
+    return False
+
+def enviar_clave_app(s, app, clave):
+    a = APPS.get(app)
+    if not a:
+        return "app desconocida: %s" % app
+    root = volcar(s)
+    pkg = foco(s)
+    if not es_bloqueo_app(root, pkg):
+        return "%s no está pidiendo la clave (foco: %s)" % (a["nombre"], pkg or "?")
+    if usar_clave(s, root):
+        root = volcar(s)
+    d = botones_digito(root)
+    geo = len(d) < 10
+    if geo:
+        w, h = pantalla(s)
+        cols, filas = (0.18, 0.5, 0.82), (0.62, 0.72, 0.82, 0.92)
+        mapa = {"1": (0, 0), "2": (1, 0), "3": (2, 0), "4": (0, 1), "5": (1, 1),
+                "6": (2, 1), "7": (0, 2), "8": (1, 2), "9": (2, 2), "0": (1, 3)}
+    for c in clave:
+        if geo:
+            if c not in mapa:
+                continue
+            cx, cy = mapa[c]
+            tap(s, (int(cols[cx] * w), int(filas[cy] * h)))
+        elif c in d:
+            tap(s, d[c])
+        time.sleep(0.15)
+    time.sleep(0.6)
+    r = volcar(s)
+    if es_bloqueo_app(r, foco(s)):
+        confirmar(s, r)
+    return "clave de %s enviada (%d dígitos%s)" % (a["nombre"], len(clave),
+                                                   ", por geometría" if geo else "")
+
+def abrir_app(s, app):
+    a = APPS.get(app)
+    if not a:
+        return "app desconocida"
+    adb_seg(s, "shell", "monkey", "-p", a["pkg"], "-c", "android.intent.category.LAUNCHER", "1")
+    return "%s lanzado" % a["nombre"]
+
 # ---------------------------------------------------------------- secretos
 
 def leer_claves():
@@ -246,15 +361,26 @@ def leer_claves():
     except Exception:
         return {}
 
+def clave_de(serial):
+    v = leer_claves().get(serial)
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, str):
+        return {"pin": v}
+    return {}
+
 def guardar_clave(serial, tipo, valor):
     d = leer_claves()
-    d[serial] = {"tipo": tipo, "valor": valor, "ts": int(time.time())}
+    e = d.get(serial) if isinstance(d.get(serial), dict) else {}
+    e[tipo] = valor
+    e["ts"] = int(time.time())
+    d[serial] = e
     try:
         with open(CLAVES, "w") as f:
             json.dump(d, f, indent=1)
         os.chmod(CLAVES, 0o660)
-    except OSError as e:
-        raise RuntimeError("no pude escribir %s: %s" % (CLAVES, e))
+    except OSError as ex:
+        raise RuntimeError("no pude escribir %s: %s" % (CLAVES, ex))
 
 def fichas():
     d = {}
@@ -270,12 +396,12 @@ def fichas():
 # ---------------------------------------------------------------- UI
 
 COLOR = {"libre": "#15803d", "apagado": "#6b7280", "tapado": "#b45309",
-         "bloqueado": "#b91c1c", "sin-adb": "#374151"}
+         "bloqueado": "#b91c1c", "sin-adb": "#374151", "app-bloqueo": "#7c3aed"}
 
 class Guardian(tk.Tk):
     def __init__(self, serial="", auto=False):
         super().__init__()
-        self.title("Guardián · pantallas de bloqueo")
+        self.title("Guardián · bloqueos")
         self.geometry("1180x740")
         self.serial = ""
         self.trazo = []
@@ -301,8 +427,8 @@ class Guardian(tk.Tk):
         arriba.pack(fill="x")
         ttk.Label(arriba, text="Celulares detectados").pack(side="left")
         self.filtro = tk.StringVar(value="todos")
-        cb = ttk.Combobox(arriba, textvariable=self.filtro, width=14, state="readonly",
-                          values=("todos", "bloqueados", "patrón", "PIN", "libres"))
+        cb = ttk.Combobox(arriba, textvariable=self.filtro, width=16, state="readonly",
+                          values=("todos", "bloqueados", "patrón", "PIN", "apps", "libres"))
         cb.pack(side="left", padx=8)
         cb.bind("<<ComboboxSelected>>", lambda e: self.pintar())
         ttk.Button(arriba, text="Leer todo", command=self.leer_todo).pack(side="right")
@@ -315,8 +441,8 @@ class Guardian(tk.Tk):
         cols = ("titular", "grupo", "serial", "tipo", "estado", "detalle")
         self.arbol = ttk.Treeview(izq, columns=cols, show="headings", height=18)
         for c, t, w in (("titular", "Titular", 130), ("grupo", "Grupo", 70),
-                        ("serial", "Serial", 150), ("tipo", "Bloqueo", 90),
-                        ("estado", "Estado", 130), ("detalle", "Detalle", 240)):
+                        ("serial", "Serial", 150), ("tipo", "Bloqueo", 100),
+                        ("estado", "Estado", 120), ("detalle", "Detalle", 240)):
             self.arbol.heading(c, text=t)
             self.arbol.column(c, width=w, anchor="w")
         for k, v in COLOR.items():
@@ -338,7 +464,7 @@ class Guardian(tk.Tk):
         f1 = ttk.Frame(der)
         f1.pack(fill="x")
         ttk.Button(f1, text="Despertar", command=lambda: self.correr(despertar)).pack(side="left")
-        ttk.Button(f1, text="Deslizar arriba", command=lambda: self.correr(deslizar)).pack(side="left", padx=4)
+        ttk.Button(f1, text="Deslizar", command=lambda: self.correr(deslizar)).pack(side="left", padx=4)
         ttk.Button(f1, text="Leer pantalla", command=self.leer).pack(side="left", padx=4)
         ttk.Button(der, text="Descartar bloqueo (wm)", command=self.descartar).pack(fill="x", pady=(6, 0))
 
@@ -346,10 +472,9 @@ class Guardian(tk.Tk):
         nb.pack(fill="both", expand=True, pady=8)
 
         tp = ttk.Frame(nb, padding=8)
-        nb.add(tp, text="PIN / clave")
+        nb.add(tp, text="PIN del equipo")
         self.pin = tk.StringVar()
-        e = ttk.Entry(tp, textvariable=self.pin, show="•", width=18, font=("Mono", 16))
-        e.pack(fill="x")
+        ttk.Entry(tp, textvariable=self.pin, show="•", width=18, font=("Mono", 16)).pack(fill="x")
         tec = ttk.Frame(tp)
         tec.pack(pady=6)
         for i, n in enumerate(("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")):
@@ -378,6 +503,28 @@ class Guardian(tk.Tk):
         for m, t in (("evento", "Gesto continuo (recomendado)"), ("swipe", "Tramos separados")):
             ttk.Radiobutton(tt, text=t, value=m, variable=self.modo).pack(anchor="w")
 
+        ta = ttk.Frame(nb, padding=8)
+        nb.add(ta, text="Clave de app")
+        self.app_sel = tk.StringVar(value=APPS["mp"]["nombre"])
+        self.sel_app = ttk.Combobox(ta, textvariable=self.app_sel, state="readonly",
+                                    width=24, values=[a["nombre"] for a in APPS.values()])
+        self.sel_app.pack(fill="x")
+        self.clave_app = tk.StringVar()
+        ttk.Entry(ta, textvariable=self.clave_app, show="•", width=18,
+                  font=("Mono", 16)).pack(fill="x", pady=4)
+        teca = ttk.Frame(ta)
+        teca.pack(pady=6)
+        for i, n in enumerate(("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")):
+            ttk.Button(teca, text=n, width=4,
+                       command=lambda n=n: self.clave_app.set(self.clave_app.get() + n)
+                       ).grid(row=i // 3, column=i % 3, padx=2, pady=2)
+        f4 = ttk.Frame(ta)
+        f4.pack(fill="x", pady=4)
+        ttk.Button(f4, text="Enviar clave", command=self.enviar_app).pack(side="left")
+        ttk.Button(f4, text="Limpiar", command=lambda: self.clave_app.set("")).pack(side="left", padx=4)
+        ttk.Button(ta, text="Guardar clave de esta app", command=lambda: self.guardar(self.app_key())).pack(fill="x")
+        ttk.Button(ta, text="Abrir app en el equipo", command=self.abrir_app).pack(fill="x", pady=4)
+
         ttk.Button(der, text="Desbloquear con lo guardado",
                    command=self.desbloquear_guardado).pack(fill="x", pady=4)
 
@@ -389,6 +536,12 @@ class Guardian(tk.Tk):
     def log(self, t):
         self.out.insert("end", "%s  %s\n" % (time.strftime("%H:%M:%S"), t))
         self.out.see("end")
+
+    def app_key(self):
+        for k, a in APPS.items():
+            if a["nombre"] == self.app_sel.get():
+                return k
+        return "mp"
 
     def correr(self, fn, *a):
         s = self.serial
@@ -409,6 +562,8 @@ class Guardian(tk.Tk):
         d = self.datos.get(self.serial, {})
         self.lbl.configure(text=d.get("alias") or self.serial)
         self.lbl2.configure(text="%s · %s" % (d.get("tipo", "?"), d.get("tdet", "")))
+        if d.get("app") in APPS:
+            self.app_sel.set(APPS[d["app"]]["nombre"])
         self.cargar_clave()
 
     def pintar(self):
@@ -416,11 +571,13 @@ class Guardian(tk.Tk):
         sel = self.arbol.selection()
         self.arbol.delete(*self.arbol.get_children())
         for s, d in sorted(self.datos.items(), key=lambda x: x[1]["alias"] or x[0]):
-            if f == "bloqueados" and d["estado"] not in ("bloqueado", "tapado", "apagado"):
+            if f == "bloqueados" and d["estado"] not in ("bloqueado", "tapado", "apagado", "app-bloqueo"):
                 continue
             if f == "patrón" and d["tipo"] != "patron":
                 continue
             if f == "PIN" and d["tipo"] not in ("pin", "clave"):
+                continue
+            if f == "apps" and d["estado"] != "app-bloqueo":
                 continue
             if f == "libres" and d["estado"] != "libre":
                 continue
@@ -457,7 +614,16 @@ class Guardian(tk.Tk):
                 if r:
                     serial = r
             e, det = estado(ep)
-            tipo, tdet, campo, patron = "?", "", None, None
+            tipo, tdet, campo, patron, app = "?", "", None, None, None
+            if e == "libre" and time.time() - self.ultimo_dump.get(serial, 0) > REFRESCO_DUMP:
+                self.ultimo_dump[serial] = time.time()
+                pkg = foco(ep)
+                if app_por_paquete(pkg):
+                    r = volcar(ep)
+                    k = es_bloqueo_app(r, pkg)
+                    if k:
+                        e, det = "app-bloqueo", APPS[k]["nombre"]
+                        tipo, tdet, app = k, "clave " + APPS[k]["nombre"], k
             if e == "bloqueado" and time.time() - self.ultimo_dump.get(serial, 0) > REFRESCO_DUMP:
                 self.ultimo_dump[serial] = time.time()
                 tipo, tdet, campo, patron = tipo_bloqueo(volcar(ep))
@@ -466,17 +632,22 @@ class Guardian(tk.Tk):
             a, g = fich.get(serial, ("", ""))
             nuevos[serial] = {"ep": ep, "estado": e, "det": det, "tipo": tipo,
                               "tdet": tdet, "campo": campo, "patron": patron,
-                              "alias": a, "grupo": g}
+                              "app": app, "alias": a, "grupo": g}
         self.datos = nuevos
         self.after(0, self.pintar)
 
     def leer_todo(self):
         def t():
             for s, d in list(self.datos.items()):
-                if d["estado"] != "bloqueado":
-                    continue
-                tipo, tdet, campo, patron = tipo_bloqueo(volcar(d["ep"]))
-                self.datos[s].update(tipo=tipo, tdet=tdet, campo=campo, patron=patron)
+                if d["estado"] == "bloqueado":
+                    tipo, tdet, campo, patron = tipo_bloqueo(volcar(d["ep"]))
+                    self.datos[s].update(tipo=tipo, tdet=tdet, campo=campo, patron=patron)
+                elif d["estado"] == "libre":
+                    pkg = foco(d["ep"])
+                    k = es_bloqueo_app(volcar(d["ep"]), pkg)
+                    if k:
+                        self.datos[s].update(estado="app-bloqueo", det=APPS[k]["nombre"],
+                                             tipo=k, tdet="clave " + APPS[k]["nombre"], app=k)
             self.after(0, self.pintar)
             self.after(0, self.log, "barrido manual terminado")
         Thread(target=t, daemon=True).start()
@@ -512,96 +683,25 @@ class Guardian(tk.Tk):
                 self.after(0, self.log, "ERROR: %s" % e)
         Thread(target=t, daemon=True).start()
 
-    def _idx(self, x, y):
-        for i in range(9):
-            cx, cy = 40 + 80 * (i % 3), 40 + 80 * (i // 3)
-            if (x - cx) ** 2 + (y - cy) ** 2 <= 26 ** 2:
-                return i
-        return None
-
-    def _tocar(self, ev):
-        i = self._idx(ev.x, ev.y)
-        if i is not None and i not in self.trazo:
-            self.trazo.append(i)
-            self._dibujar()
-
-    def _arrastrar(self, ev):
-        self._tocar(ev)
-
-    def limpiar_trazo(self):
-        self.trazo = []
-        self._dibujar()
-
-    def _dibujar(self):
-        c = self.lienzo
-        c.delete("all")
-        for i in range(9):
-            cx, cy = 40 + 80 * (i % 3), 40 + 80 * (i // 3)
-            on = i in self.trazo
-            c.create_oval(cx - 15, cy - 15, cx + 15, cy + 15,
-                          fill="#1d4ed8" if on else "#1e293b",
-                          outline="#3b82f6" if on else "#334155", width=2)
-            c.create_text(cx, cy, text=str(i + 1), fill="#fff" if on else "#64748b")
-        for a, b in zip(self.trazo, self.trazo[1:]):
-            c.create_line(40 + 80 * (a % 3), 40 + 80 * (a // 3),
-                          40 + 80 * (b % 3), 40 + 80 * (b // 3), fill="#60a5fa", width=3)
-
-    def enviar_patron(self):
-        s = self.serial
+    def enviar_app(self):
+        s, v, k = self.serial, self.clave_app.get(), self.app_key()
         if not s:
             return self.log("elegí un equipo primero")
-        if len(self.trazo) < 2:
-            return self.log("dibujá al menos 2 puntos")
-        idx = list(self.trazo)
-        modo = self.modo.get()
-        b = (self.datos.get(s) or {}).get("patron")
+        if not v:
+            return self.log("clave vacía")
         def t():
             try:
-                self.after(0, self.log, enviar_patron(endpoint_de(s), idx, b, modo))
+                self.after(0, self.log, enviar_clave_app(endpoint_de(s), k, v))
             except Exception as e:
                 self.after(0, self.log, "ERROR: %s" % e)
         Thread(target=t, daemon=True).start()
 
-    def guardar(self, tipo):
-        s = self.serial
+    def abrir_app(self):
+        s, k = self.serial, self.app_key()
         if not s:
             return self.log("elegí un equipo primero")
-        valor = self.pin.get() if tipo == "pin" else "".join(str(i) for i in self.trazo)
-        if not valor:
-            return self.log("no hay nada que guardar")
-        try:
-            guardar_clave(s, tipo, valor)
-            self.log("guardado %s para %s" % (tipo, s))
-        except Exception as e:
-            self.log("ERROR: %s" % e)
+        self.correr(abrir_app, k)
 
-    def cargar_clave(self):
-        d = leer_claves().get(self.serial) or {}
-        self.pin.set(d.get("valor", "") if d.get("tipo") == "pin" else "")
-        if d.get("tipo") == "patron":
-            self.trazo = [int(c) for c in d.get("valor", "") if c.isdigit()]
-        else:
-            self.trazo = []
-        self._dibujar()
-        if d:
-            self.log("hay %s guardado para %s" % (d.get("tipo"), self.serial))
-
-    def desbloquear_guardado(self):
-        s = self.serial
-        d = leer_claves().get(s)
-        if not s or not d:
-            return self.log("no hay secreto guardado para este equipo")
-        if d["tipo"] == "pin":
-            self.pin.set(d["valor"])
-            self.enviar_pin(True)
-        else:
-            self.trazo = [int(c) for c in d["valor"] if c.isdigit()]
-            self._dibujar()
-            self.enviar_patron()
-
-if __name__ == "__main__":
-    serial = ""
-    auto = "--auto" in sys.argv
-    if "--serial" in sys.argv:
-        serial = sys.argv[sys.argv.index("--serial") + 1]
-    Guardian(serial, auto).mainloop()
+    def _idx(self, x, y):
+        for i in range(9):
+            cx, cy = 40
