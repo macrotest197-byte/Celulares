@@ -12,8 +12,8 @@ BASE = "/var/lib/golden-phone-panel"
 DB = BASE + "/phones.sqlite3"
 CLAVES = BASE + "/bloqueos.json"
 RUTA_DEV = "/sdcard/ui-%d.xml" % os.getpid()
-SONDA = 3.0          # segundos entre barridos
-REFRESCO_DUMP = 4.0  # no volver a volcar el mismo equipo antes de esto
+SONDA = 3.0
+REFRESCO_DUMP = 4.0
 
 # ---------------------------------------------------------------- adb
 
@@ -134,11 +134,11 @@ def tipo_bloqueo(root):
     if root is None:
         return "?", "no pude leer la pantalla", None, None
     t = txt(root).lower()
-    intentos = re.search(r"(\d+)\s*(intentos|attempts|tries)", t)
     extra = ""
+    intentos = re.search(r"(\d+)\s*(intentos|attempts|tries)", t)
     if intentos:
         extra = " · %s intentos" % intentos.group(1)
-    if "incorrect" in t or "incorrect" in t or "intenta de nuevo" in t or "try again" in t:
+    if "incorrect" in t or "intenta de nuevo" in t or "try again" in t:
         extra += " · falló"
     campo = None
     for n in nodos(root):
@@ -249,15 +249,12 @@ def leer_claves():
 def guardar_clave(serial, tipo, valor):
     d = leer_claves()
     d[serial] = {"tipo": tipo, "valor": valor, "ts": int(time.time())}
-    tmp = CLAVES + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=1)
-    os.chmod(tmp, 0o660)
     try:
-        shutil.chown(tmp, group="golden-phone-panel")
-    except Exception:
-        pass
-    os.replace(tmp, CLAVES)
+        with open(CLAVES, "w") as f:
+            json.dump(d, f, indent=1)
+        os.chmod(CLAVES, 0o660)
+    except OSError as e:
+        raise RuntimeError("no pude escribir %s: %s" % (CLAVES, e))
 
 def fichas():
     d = {}
@@ -322,10 +319,8 @@ class Guardian(tk.Tk):
                         ("estado", "Estado", 130), ("detalle", "Detalle", 240)):
             self.arbol.heading(c, text=t)
             self.arbol.column(c, width=w, anchor="w")
-        self.arbol.tag_configure("bloqueado", foreground=COLOR["bloqueado"])
-        self.arbol.tag_configure("tapado", foreground=COLOR["tapado"])
-        self.arbol.tag_configure("apagado", foreground=COLOR["apagado"])
-        self.arbol.tag_configure("libre", foreground=COLOR["libre"])
+        for k, v in COLOR.items():
+            self.arbol.tag_configure(k, foreground=v)
         self.arbol.bind("<<TreeviewSelect>>", self._elegir)
         self.arbol.bind("<Double-1>", lambda e: self.leer())
         sb = ttk.Scrollbar(izq, orient="vertical", command=self.arbol.yview)
@@ -411,9 +406,9 @@ class Guardian(tk.Tk):
         if not sel:
             return
         self.serial = sel[0]
-        self.lbl.configure(text=self.datos.get(self.serial, {}).get("alias") or self.serial)
-        self.lbl2.configure(text="%s · %s" % (self.datos.get(self.serial, {}).get("tipo", "?"),
-                                              self.datos.get(self.serial, {}).get("tdet", "")))
+        d = self.datos.get(self.serial, {})
+        self.lbl.configure(text=d.get("alias") or self.serial)
+        self.lbl2.configure(text="%s · %s" % (d.get("tipo", "?"), d.get("tdet", "")))
         self.cargar_clave()
 
     def pintar(self):
@@ -517,7 +512,6 @@ class Guardian(tk.Tk):
                 self.after(0, self.log, "ERROR: %s" % e)
         Thread(target=t, daemon=True).start()
 
-    # -- patrón en pantalla
     def _idx(self, x, y):
         for i in range(9):
             cx, cy = 40 + 80 * (i % 3), 40 + 80 * (i // 3)
@@ -575,8 +569,11 @@ class Guardian(tk.Tk):
         valor = self.pin.get() if tipo == "pin" else "".join(str(i) for i in self.trazo)
         if not valor:
             return self.log("no hay nada que guardar")
-        guardar_clave(s, tipo, valor)
-        self.log("guardado %s para %s" % (tipo, s))
+        try:
+            guardar_clave(s, tipo, valor)
+            self.log("guardado %s para %s" % (tipo, s))
+        except Exception as e:
+            self.log("ERROR: %s" % e)
 
     def cargar_clave(self):
         d = leer_claves().get(self.serial) or {}
