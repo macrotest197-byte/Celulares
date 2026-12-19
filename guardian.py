@@ -313,38 +313,57 @@ def confirmar(s, root):
             return True
     return False
 
-def enviar_clave_app(s, app, clave):
-    a = APPS.get(app)
-    if not a:
-        return "app desconocida: %s" % app
+def enviar_clave_app(s, app, valor, tipo="pin", rejilla=None, espera=0.05):
+    if not app:
+        return "elegí la app"
     root = volcar(s)
-    pkg = foco(s)
-    if not es_bloqueo_app(root, pkg):
-        return "%s no está pidiendo la clave (foco: %s)" % (a["nombre"], pkg or "?")
+    if root is None:
+        return "sin volcado de pantalla; reintentá"
+    if not app_de(root, foco(s)):
+        return "la pantalla no es de %s" % nombre_app(app)
+    if tipo == "patron":
+        b = rejilla_de(root) or (tuple(rejilla) if rejilla else None)
+        if not b:
+            return "faltan los valores de la grilla; usá Estimar"
+        idx = [int(c) for c in valor if c.isdigit()]
+        r = enviar_patron(s, idx, b, "evento")
+        time.sleep(0.7)
+        if es_bloqueo_app(volcar(s), foco(s)):
+            r += " | reintento por tramos"
+            enviar_patron(s, idx, b, "swipe")
+        return r
     if usar_clave(s, root):
         root = volcar(s)
-    d = botones_digito(root)
-    geo = len(d) < 10
-    if geo:
-        w, h = pantalla(s)
-        cols, filas = (0.18, 0.5, 0.82), (0.62, 0.72, 0.82, 0.92)
-        mapa = {"1": (0, 0), "2": (1, 0), "3": (2, 0), "4": (0, 1), "5": (1, 1),
-                "6": (2, 1), "7": (0, 2), "8": (1, 2), "9": (2, 2), "0": (1, 3)}
-    for c in clave:
-        if geo:
-            if c not in mapa:
-                continue
-            cx, cy = mapa[c]
-            tap(s, (int(cols[cx] * w), int(filas[cy] * h)))
-        elif c in d:
-            tap(s, d[c])
-        time.sleep(0.15)
-    time.sleep(0.6)
+    campo = None
+    for n in nodos(root):
+        r = n["rid"].lower()
+        if n["cls"] == "android.widget.EditText" or any(
+                k in r for k in ("pin_entry", "pin_input", "pin_field", "et_pin", "input_pin")):
+            campo = n
+            break
+    hecho = False
+    if campo:
+        tap(s, centro(campo))
+        time.sleep(0.12)
+        if campo["cls"] == "android.widget.EditText":
+            adb_seg(s, "shell", "input", "text", shlex.quote(valor))
+            hecho = True
+    if not hecho:
+        d = botones_digito(root)
+        if len(d) >= 8:
+            toca_lote(s, [d[c] for c in valor if c in d], espera)
+        else:
+            w, h = pantalla(s)
+            cols, filas = (0.18, 0.5, 0.82), (0.62, 0.72, 0.82, 0.92)
+            mapa = {"1": (0, 0), "2": (1, 0), "3": (2, 0), "4": (0, 1), "5": (1, 1),
+                    "6": (2, 1), "7": (0, 2), "8": (1, 2), "9": (2, 2), "0": (1, 3)}
+            toca_lote(s, [(int(cols[mapa[c][0]] * w), int(filas[mapa[c][1]] * h))
+                          for c in valor if c in mapa], espera)
+    time.sleep(0.45)
     r = volcar(s)
     if es_bloqueo_app(r, foco(s)):
         confirmar(s, r)
-    return "clave de %s enviada (%d dígitos%s)" % (a["nombre"], len(clave),
-                                                   ", por geometría" if geo else "")
+    return "clave de %s enviada (%d)" % (nombre_app(app), len(valor))
 
 def abrir_app(s, app):
     a = APPS.get(app)
