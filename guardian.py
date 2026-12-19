@@ -11,8 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 BASE = "/var/lib/golden-phone-panel"
 DB = BASE + "/phones.sqlite3"
 CLAVES = BASE + "/bloqueos.json"
-SONDA = 4.0
-REFRESCO_DUMP = 5.0
+SONDA = 8.0
+REFRESCO_DUMP = 8.0
 _CONT = itertools.count()
 
 APPS = {
@@ -81,7 +81,7 @@ def endpoint_de(serial):
     return serial
 
 def volcar(s):
-    """Volcado con ruta propia por llamada, para que no se pisen entre hilos."""
+    """Volcado con ruta propia por llamada; borra el archivo al leerlo."""
     for _ in range(2):
         ruta = ruta_tmp()
         try:
@@ -91,6 +91,7 @@ def volcar(s):
         if "dumped" in (p.stdout + p.stderr).lower():
             q = adb_seg(s, "exec-out", "cat", ruta)
             if q.returncode == 0 and (q.stdout or "").strip():
+                adb_seg(s, "shell", "rm", "-f", ruta, t=6)
                 try:
                     return ET.fromstring(q.stdout)
                 except ET.ParseError:
@@ -179,30 +180,24 @@ def paquete_raiz(root):
             return n.get("package")
     return ""
 
-def app_de(root, s=None):
-    for p in (paquete_raiz(root), foco(s) if s else ""):
-        k = app_por_paquete(p)
-        if k:
-            return k
-    return None
-
 def nombre_app(k):
     a = APPS.get(k)
     return a["nombre"] if a else (k or "app")
 
 def estado(s):
-    p = adb_seg(s, "shell", "dumpsys power | grep -m1 mWakefulness=", t=10)
-    if p.returncode != 0 and not p.stdout:
+    o = adb_seg(s, "shell",
+                "dumpsys power | grep -m1 mWakefulness= ; "
+                "dumpsys window policy | grep -Ei 'showing=|occluded=|mShowingLockscreen|mDreamingLockscreen'",
+                t=14)
+    if o.returncode != 0 and not o.stdout:
         if (adb_seg(s, "get-state", t=6).stdout or "").strip() != "device":
             return "sin-adb", "ADB no lo ve"
-    m = re.search(r"mWakefulness=(\w+)", p.stdout or "")
+    salida = o.stdout or ""
+    m = re.search(r"mWakefulness=(\w+)", salida)
     if m and m.group(1) in ("Asleep", "Dozing"):
         return "apagado", "pantalla apagada"
-    o = adb_seg(s, "shell",
-                "dumpsys window policy | grep -Ei 'showing=|occluded=|mShowingLockscreen|mDreamingLockscreen'",
-                t=12).stdout or ""
-    bloqueado = bool(re.search(r"(showing|mShowingLockscreen|mDreamingLockscreen)=(true|1)", o))
-    oculto = bool(re.search(r"occluded=(true|1)", o))
+    bloqueado = bool(re.search(r"(showing|mShowingLockscreen|mDreamingLockscreen)=(true|1)", salida))
+    oculto = bool(re.search(r"occluded=(true|1)", salida))
     if not bloqueado:
         return "libre", "sin bloqueo"
     if oculto:
@@ -369,7 +364,7 @@ def rejilla_de(root):
 def es_bloqueo_app(root, paquete=None):
     if root is None:
         return None
-    app = app_de(root, paquete)
+    app = app_por_paquete(paquete_raiz(root)) or app_por_paquete(paquete)
     if not app:
         return None
     t = txt(root).lower()
@@ -406,7 +401,7 @@ def enviar_clave_app(s, app, valor, tipo="pin", rejilla=None, espera=0.05):
     root = volcar(s)
     if root is None:
         return "sin volcado de pantalla; reintentá"
-    if not app_de(root, foco(s)):
+    if not (app_por_paquete(paquete_raiz(root)) or app_por_paquete(foco(s))):
         return "la pantalla no es de %s" % nombre_app(app)
     if tipo == "patron":
         b = rejilla_de(root) or (tuple(rejilla) if rejilla else None)
@@ -514,6 +509,7 @@ class Guardian(tk.Tk):
         self.ultimo_dump = {}
         self.congelado = tk.BooleanVar(value=False)
         self.firma = None
+        self.limpio = False
         self.auto = auto
         self.modo = tk.StringVar(value="evento")
         self.tipo_app = tk.StringVar(value="pin")
@@ -781,11 +777,13 @@ class Guardian(tk.Tk):
                 else:
                     tipo, tdet = prev.get("tipo", "?"), "sin lectura"
             elif e == "libre":
-                root = volcar(ep)
-                k = app_de(root, foco(ep)) or app_por_paquete(foco(ep))
-                if k and (root is None or es_bloqueo_app(root, foco(ep))):
-                    e, det = "app-bloqueo", nombre_app(k)
-                    tipo, tdet, app = k, "clave " + nombre_app(k), k
+                pkg = foco(ep)
+                k = app_por_paquete(pkg)
+                if k:
+                    root = volcar(ep)
+                    if root is None or es_bloqueo_app(root, pkg):
+                        e, det = "app-bloqueo", nombre_app(k)
+                        tipo, tdet, app = k, "clave " + nombre_app(k), k
             elif e == "tapado":
                 tipo, tdet = "-", "app encima"
         else:
@@ -813,6 +811,10 @@ class Guardian(tk.Tk):
                 if r:
                     serial = r
             pares.append((ep, serial))
+        if not self.limpio:
+            self.limpio = True
+            for ep, _ in pares:
+                adb_seg(ep, "shell", "rm", "-f", "/data/local/tmp/ui-*.xml", t=6)
         nuevos = {}
         if pares:
             with ThreadPoolExecutor(max_workers=min(6, len(pares))) as ex:
