@@ -342,23 +342,28 @@ def enviar_clave_app(s, app, valor, tipo="pin", rejilla=None, espera=0.05):
             campo = n
             break
     hecho = False
+    campo = None
+    for n in nodos(root):
+        r = n["rid"].lower()
+        if n["cls"] == "android.widget.EditText" or any(
+                k in r for k in ("pin_entry", "pin_input", "pin_field", "et_pin", "input_pin")):
+            campo = n
+            break
+    d = botones_digito(root)
     if campo:
         tap(s, centro(campo))
         time.sleep(0.12)
-        if campo["cls"] == "android.widget.EditText":
-            adb_seg(s, "shell", "input", "text", shlex.quote(valor))
-            hecho = True
-    if not hecho:
-        d = botones_digito(root)
-        if len(d) >= 8:
-            toca_lote(s, [d[c] for c in valor if c in d], espera)
-        else:
-            w, h = pantalla(s)
-            cols, filas = (0.18, 0.5, 0.82), (0.62, 0.72, 0.82, 0.92)
-            mapa = {"1": (0, 0), "2": (1, 0), "3": (2, 0), "4": (0, 1), "5": (1, 1),
-                    "6": (2, 1), "7": (0, 2), "8": (1, 2), "9": (2, 2), "0": (1, 3)}
-            toca_lote(s, [(int(cols[mapa[c][0]] * w), int(filas[mapa[c][1]] * h))
-                          for c in valor if c in mapa], espera)
+    if len(d) >= 8:
+        toca_lote(s, [d[c] for c in valor if c in d], espera)
+    elif campo and campo["cls"] == "android.widget.EditText":
+        adb_seg(s, "shell", "input", "text", shlex.quote(valor))
+    else:
+        w, h = pantalla(s)
+        cols, filas = (0.18, 0.5, 0.82), (0.62, 0.72, 0.82, 0.92)
+        mapa = {"1": (0, 0), "2": (1, 0), "3": (2, 0), "4": (0, 1), "5": (1, 1),
+                "6": (2, 1), "7": (0, 2), "8": (1, 2), "9": (2, 2), "0": (1, 3)}
+        toca_lote(s, [(int(cols[mapa[c][0]] * w), int(filas[mapa[c][1]] * h))
+                      for c in valor if c in mapa], espera)
     time.sleep(0.45)
     r = volcar(s)
     if es_bloqueo_app(r, foco(s)):
