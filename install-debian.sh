@@ -9,32 +9,39 @@ if [[ ! -f /etc/debian_version ]]; then echo 'Este instalador está preparado pa
 SRC="$(cd -- "$(dirname -- "$0")" && pwd)"
 ADMIN_USER="${GOLDEN_PHONE_ADMIN:-pccuentas}"
 PANEL_GROUP=golden-phone-panel
-OPS=(operador1 operador2 operador3)
+OPS=(operador1 operador2 operador3 operador4)
+EXTRA=(encargado)
+TODOS=("$ADMIN_USER" "${OPS[@]}" "${EXTRA[@]}")
 id "$ADMIN_USER" >/dev/null 2>&1 || { echo "No existe el usuario administrador $ADMIN_USER"; exit 1; }
 
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y python3-tk adb scrcpy android-sdk-platform-tools-common
+DEBIAN_FRONTEND=noninteractive apt-get install -y python3-tk adb scrcpy android-sdk-platform-tools-common rsync
 getent group "$PANEL_GROUP" >/dev/null || groupadd --system "$PANEL_GROUP"
 getent group plugdev >/dev/null || groupadd plugdev
-usermod -aG "$PANEL_GROUP" "$ADMIN_USER"
-usermod -aG plugdev "$ADMIN_USER"
-for u in "${OPS[@]}"; do
+for u in "${TODOS[@]}"; do
   if id "$u" >/dev/null 2>&1; then
     usermod -aG "$PANEL_GROUP" "$u"
     usermod -aG plugdev "$u"
   fi
 done
+id encargado >/dev/null 2>&1 && usermod -aG sudo encargado
 
 install -d -m 0755 /opt/golden-phone-panel
 install -m 0644 "$SRC/golden_phone_panel.py" /opt/golden-phone-panel/golden_phone_panel.py
 install -m 0644 "$SRC/buepp.py" /opt/golden-phone-panel/buepp.py
+install -m 0644 "$SRC/guardian.py" /opt/golden-phone-panel/guardian.py
 install -d -o "$ADMIN_USER" -g "$PANEL_GROUP" -m 0750 /var/lib/golden-phone-panel
+chmod 2770 /var/lib/golden-phone-panel
 if [[ ! -f /var/lib/golden-phone-panel/phones.sqlite3 ]]; then
-  install -o "$ADMIN_USER" -g "$PANEL_GROUP" -m 0640 /dev/null /var/lib/golden-phone-panel/phones.sqlite3
+  install -o "$ADMIN_USER" -g "$PANEL_GROUP" -m 0660 /dev/null /var/lib/golden-phone-panel/phones.sqlite3
 fi
 if [[ ! -f /var/lib/golden-phone-panel/buepp_creds.json ]]; then
-  install -o "$ADMIN_USER" -g "$PANEL_GROUP" -m 0640 /dev/null /var/lib/golden-phone-panel/buepp_creds.json
+  install -o "$ADMIN_USER" -g "$PANEL_GROUP" -m 0660 /dev/null /var/lib/golden-phone-panel/buepp_creds.json
   echo '{}' > /var/lib/golden-phone-panel/buepp_creds.json
+fi
+if [[ ! -f /var/lib/golden-phone-panel/bloqueos.json ]]; then
+  install -o "$ADMIN_USER" -g "$PANEL_GROUP" -m 0660 /dev/null /var/lib/golden-phone-panel/bloqueos.json
+  echo '{}' > /var/lib/golden-phone-panel/bloqueos.json
 fi
 python3 - <<'PY'
 import sqlite3
@@ -50,23 +57,27 @@ if "auto_app" not in cols: c.execute("ALTER TABLE phones ADD COLUMN auto_app TEX
 c.commit(); c.close()
 PY
 chown "$ADMIN_USER:$PANEL_GROUP" /var/lib/golden-phone-panel/phones.sqlite3
-chmod 0640 /var/lib/golden-phone-panel/phones.sqlite3
+chmod 0660 /var/lib/golden-phone-panel/phones.sqlite3
 chown "$ADMIN_USER:$PANEL_GROUP" /var/lib/golden-phone-panel/buepp_creds.json
-chmod 0640 /var/lib/golden-phone-panel/buepp_creds.json
+chmod 0660 /var/lib/golden-phone-panel/buepp_creds.json
+chown "$ADMIN_USER:$PANEL_GROUP" /var/lib/golden-phone-panel/bloqueos.json
+chmod 0660 /var/lib/golden-phone-panel/bloqueos.json
 
 # The app runs as the logged-in user so scrcpy appears in that XFCE/RDP session.
-for u in "$ADMIN_USER" "${OPS[@]}"; do
+for u in "${TODOS[@]}"; do
   if ! id "$u" >/dev/null 2>&1; then echo "Aviso: no existe $u; se omitió su acceso directo."; continue; fi
   home="$(getent passwd "$u" | cut -d: -f6)"
   primary_group="$(id -gn "$u")"
   install -d -o "$u" -g "$primary_group" -m 0755 "$home/.local/share/applications"
   rm -f "$home/.local/share/applications/golden-phone-panel.desktop"
+  pref=""
+  [[ "$u" == "encargado" ]] && pref="/usr/bin/env GOLDEN_PHONE_ADMIN=encargado "
   cat > "$home/.local/share/applications/celulares.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Celulares
 Comment=Detectar, asignar y proyectar teléfonos Android
-Exec=/usr/bin/python3 /opt/golden-phone-panel/golden_phone_panel.py
+Exec=${pref}/usr/bin/python3 /opt/golden-phone-panel/golden_phone_panel.py
 Icon=phone
 Terminal=false
 Categories=Network;Utility;
@@ -78,13 +89,25 @@ EOF
 Type=Application
 Name=Buepp
 Comment=Cuenta y movimientos por reconstrucción de pantalla
-Exec=/usr/bin/python3 /opt/golden-phone-panel/buepp.py
+Exec=${pref}/usr/bin/python3 /opt/golden-phone-panel/buepp.py
 Icon=phone
 Terminal=false
 Categories=Utility;
 EOF
   chown "$u:$primary_group" "$home/.local/share/applications/buepp.desktop"
   chmod 0644 "$home/.local/share/applications/buepp.desktop"
+  cat > "$home/.local/share/applications/guardian.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Guardian
+Comment=Ver y abrir pantallas de bloqueo
+Exec=${pref}/usr/bin/python3 /opt/golden-phone-panel/guardian.py
+Icon=lock
+Terminal=false
+Categories=Utility;
+EOF
+  chown "$u:$primary_group" "$home/.local/share/applications/guardian.desktop"
+  chmod 0644 "$home/.local/share/applications/guardian.desktop"
 done
 
 cat <<EOF
